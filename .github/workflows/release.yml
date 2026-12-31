@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 env:
-  VERSION: ${{ inputs.version || '0.0' }}
+  VERSION: ${{ inputs.version || '1.0' }}
 jobs:
   make:
     runs-on: windows-2025
