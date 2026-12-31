@@ -45,12 +45,16 @@
         Invoke-Step 'Getting Python' "$base\uv\uv.exe" @('venv', '-q', '--no-config', '--allow-existing', '--managed-python', '--python', 'cpython-3.13-windows-x86_64', "$base\venv")
         Invoke-Step 'Getting the parts' "$base\uv\uv.exe" @('pip', 'install', '-q', '--no-config', '--no-cache', '-U', '--python', $python, '-r', "$base\app\requirements.txt")
 
-        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Tapelift.lnk")
-        $shortcut.TargetPath = "$base\venv\Scripts\pythonw.exe"
+        # Shell.Application, because WScript.Shell can't write a path with letters from another alphabet
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        $file = "$desktop\Tapelift.lnk"
+        [IO.File]::WriteAllBytes($file, [byte[]]@())
+        $shortcut = (New-Object -ComObject Shell.Application).NameSpace($desktop).ParseName('Tapelift.lnk').GetLink
+        $shortcut.Path = "$base\venv\Scripts\pythonw.exe"
         $shortcut.Arguments = "`"$base\app\app.pyw`""
         $shortcut.WorkingDirectory = "$base\app"
-        $shortcut.IconLocation = "$base\app\assets\icon.ico"
-        $shortcut.Save()
+        $shortcut.SetIconLocation("$base\app\assets\icon.ico", 0)
+        $shortcut.Save($file)
 
         Write-Host 'Done. Open "Tapelift" on your desktop.' -ForegroundColor Green
     } finally {

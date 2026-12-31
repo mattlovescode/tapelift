@@ -8,7 +8,7 @@ from PIL import ImageGrab
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32, name = ctypes.windll.user32, sys.argv[1]
-user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 
 def text(window):
@@ -46,7 +46,7 @@ while time.time() < end:
         ImageGrab.grab((r.left, r.top, r.right, r.bottom)).save(f"page{len(pages)}-{int(last - start)}s.png")
     for h in windows(setup):
         if text(h).replace("&", "") in ("Next >", "Next", "Install", "Finish") and user32.IsWindowEnabled(h):
-            user32.SendMessageW(h, 0xF5, 0, 0)  # click
+            user32.PostMessageW(h, 0xF5, 0, 0)  # click
             break
 opened = False
 for _ in range(60):  # the last page opens the app

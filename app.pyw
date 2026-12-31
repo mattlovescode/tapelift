@@ -1,4 +1,5 @@
 """Tapelift: paste YouTube links, get MP3s."""
+import ctypes
 import json
 import os
 import queue
@@ -8,6 +9,7 @@ import sys
 import threading
 import time
 import tkinter
+import uuid
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -22,6 +24,7 @@ WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
 FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "DejaVu Sans"
 WORKERS = 2
 WAITING, ROWS = 25, 100  # rows in the list: more would make the window slow
+TRIES = 30  # when the internet is away or YouTube wants a break
 
 # (light, dark), taken from an old cassette: gray shell, blue label, orange and yellow stripes
 SHELL, LABEL, EDGE = ("#e8ebf0", "#12141c"), ("#ffffff", "#1c1f2b"), ("#cfd5df", "#323748")
@@ -76,12 +79,33 @@ def show(path):
         subprocess.Popen(["xdg-open", str(path.parent if path.is_file() else path)])
 
 
+def own_pin(window, name, number, icon):
+    """Pinned to the taskbar, this window would open plain Python. This tells Windows what to open instead."""
+    class Key(ctypes.Structure):
+        _fields_ = [("group", ctypes.c_ubyte * 16), ("number", ctypes.c_uint32)]
+
+    class Text(ctypes.Structure):
+        _fields_ = [("kind", ctypes.c_uint64), ("text", ctypes.c_wchar_p), ("rest", ctypes.c_void_p)]
+
+    def guid(x):
+        return (ctypes.c_ubyte * 16)(*uuid.UUID(x).bytes_le)
+
+    store, pointers = ctypes.c_void_p(), ctypes.POINTER(ctypes.c_void_p)
+    if ctypes.windll.shell32.SHGetPropertyStoreForWindow(ctypes.c_void_p(int(window.wm_frame(), 16)), guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), ctypes.byref(store)):
+        return
+    methods = ctypes.cast(ctypes.cast(store, pointers)[0], pointers)
+    put, let_go = ctypes.WINFUNCTYPE(ctypes.c_long, *[ctypes.c_void_p] * 3)(methods[6]), ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(methods[2])
+    for n, text in (2, f'"{sys.executable}" "{Path(__file__).resolve()}"'), (4, name), (3, f"{icon},0"), (5, number):  # the last one makes Windows look at the others
+        put(store, ctypes.byref(Key(guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), n)), ctypes.byref(Text(31, text)))
+    let_go(store)
+
+
 class Song(ctk.CTkFrame):
     """One line in the list. Only the window's own thread touches it."""
 
-    def __init__(self, app, vid, title):
+    def __init__(self, app, vid, title, folder):
         super().__init__(app.list, fg_color=LABEL, corner_radius=10, border_width=1, border_color=EDGE)
-        self.app, self.vid, self.path = app, vid, None
+        self.app, self.vid, self.folder, self.path = app, vid, folder, None
         self.grid_columnconfigure(0, weight=1)
         self.title = ctk.CTkLabel(self, text=title, text_color=INK, font=bold(13), anchor="w", height=20, width=100)
         self.title.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=(10, 0))
@@ -145,6 +169,7 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.close)
         if WINDOWS:
             self.iconbitmap(str(HERE / "assets" / "icon.ico"))
+            self.after(100, lambda: own_pin(self, "Tapelift", "tapelift", HERE / "assets" / "icon.ico"))
         else:
             self.icon = tkinter.PhotoImage(file=str(HERE / "assets" / "icon.png"))
             self.iconphoto(True, self.icon)
@@ -152,7 +177,7 @@ class App(ctk.CTk):
         self.ready = threading.Event()
         self.folder = saved_folder()
         self.songs = []  # the rows in the list
-        self.later = []  # (video id, title) of songs that don't have a row yet
+        self.later = []  # (video id, title, folder) of songs that don't have a row yet
         self.reading = False
         self.last_link = None
 
@@ -190,6 +215,10 @@ class App(ctk.CTk):
         self.list = ctk.CTkScrollableFrame(box, fg_color="transparent", corner_radius=0, scrollbar_button_color=SHELL,
                                            scrollbar_button_hover_color=FADED)
         self.list.pack(fill="both", expand=True)
+        if tkinter.TkVersion >= 9:  # on Mac and Linux: customtkinter 6.0.0 only knows how Tk 8 scrolls
+            self.list._parent_canvas.configure(yscrollincrement=1)
+            self.bind_all("<MouseWheel>", lambda e: self.scroll(e.delta // 2))
+            self.bind_all("<TouchpadScroll>", lambda e: self.scroll(((e.delta & 0xFFFF) ^ 0x8000) - 0x8000))  # the last 16 bits are up and down
         self.empty = ctk.CTkLabel(self.list, text="Your songs show up here.\nYou can keep adding links while others download.",
                                   text_color=FADED, font=(FONT, 13), justify="center")
         self.empty.pack(pady=70)
@@ -217,6 +246,11 @@ class App(ctk.CTk):
         if len(text) < 300 and text != self.last_link and (downloader.video_id(text) or downloader.playlist_id(text)):
             self.link.insert(0, text)
 
+    def scroll(self, pixels):
+        canvas = self.list._parent_canvas
+        if canvas.yview() != (0.0, 1.0):
+            canvas.yview_scroll(-pixels, "units")
+
     def say(self, text, color=FADED):
         self.status.configure(text=text, text_color=color)
 
@@ -232,6 +266,8 @@ class App(ctk.CTk):
             self.folder = Path(chosen)
             SETTINGS.write_text(json.dumps({"folder": str(self.folder)}), "utf-8")
             self.show_folder()
+            if self.busy():
+                self.say("Songs you add from now on go there.")
 
     def open_folder(self):
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -271,20 +307,20 @@ class App(ctk.CTk):
     def add(self, vid, title):
         """Returns False if the song is already in the list and doesn't need another go."""
         for song in self.songs:
-            if song.vid == vid:
+            if (song.vid, song.folder) == (vid, self.folder):
                 if song.state in ("failed", "cancelled"):
                     song.wait()
                     return True
                 return False
-        if any(vid == v for v, _ in self.later):
+        if any((vid, self.folder) == (v, f) for v, _, f in self.later):
             return False
-        self.later.append((vid, title))
+        self.later.append((vid, title, self.folder))
         return True
 
-    def show_song(self, vid, title):
+    def show_song(self, vid, title, folder):
         self.empty.pack_forget()
         self.list.configure(scrollbar_button_color=EDGE)
-        song = Song(self, vid, title)
+        song = Song(self, vid, title, folder)
         song.pack(fill="x", pady=(0, 8), padx=(0, 6))
         self.songs.append(song)
 
@@ -335,20 +371,30 @@ class App(ctk.CTk):
     def work(self):
         self.ready.wait()
         while True:
-            song, cancel = self.jobs.get()
-            if cancel.is_set():
-                continue
+            self.fetch(*self.jobs.get())
+
+    def fetch(self, song, cancel):
+        """Downloads one song. While the internet is away it holds on to the song, so a long list doesn't fail in seconds."""
+        def tell(kind, value=None):
+            self.events.put((kind, song, value, cancel))
+
+        tell("progress", ("", 0))
+        for left in reversed(range(TRIES)):
             try:
-                self.events.put(("progress", song, ("", 0)))
-                result = downloader.download(song.vid, self.folder, cancelled=cancel.is_set,
-                                             on_progress=lambda *p, s=song: self.events.put(("progress", s, p)))
-                self.events.put(("done", song, result))
+                if cancel.is_set():
+                    raise downloader.Cancelled
+                return tell("done", downloader.download(song.vid, song.folder, lambda *p: tell("progress", p), cancel.is_set))
             except downloader.Cancelled:
-                self.events.put(("cancelled", song, None))
+                return tell("cancelled")
+            except downloader.Later as error:
+                if not left:
+                    return tell("failed", str(error))
+                tell("later", f"{error} Trying again...")
+                cancel.wait(error.wait)
             except downloader.DownloadError as error:
-                self.events.put(("failed", song, str(error)))
+                return tell("failed", str(error))
             except Exception as error:
-                self.events.put(("failed", song, f"Something went wrong: {downloader.friendly(error)}"))
+                return tell("failed", f"Something went wrong: {downloader.friendly(error)}")
 
     def poll(self):
         try:
@@ -357,12 +403,12 @@ class App(ctk.CTk):
         finally:  # one bad event must not stop the list
             self.after(50, self.poll)
 
-    def hear(self, kind, song, value):
-        if song and not song.winfo_exists():  # cancelled and cleared while it was still stopping
+    def hear(self, kind, song, value, cancel=None):
+        if song and (song not in self.songs or cancel is not song.cancel):  # from before it was cleared or started again
             return
-        if kind == "progress":
+        if kind in ("progress", "later"):
             if not song.cancel.is_set():
-                song.progress(*value)
+                song.progress(*value) if kind == "progress" else song.set("working", value)
             return
         if kind == "done":
             song.path, had = value
@@ -377,15 +423,13 @@ class App(ctk.CTk):
             if kind == "no playlist":
                 self.say(value, BAD)
             else:
-                name, songs = value
+                name, songs, more = value
                 new = sum(self.add(*s) for s in songs)
-                first = f" (the first {downloader.PLAYLIST_MAX})" if len(songs) == downloader.PLAYLIST_MAX else ""
-                self.say(f"Added {new} {'song' if new == 1 else 'songs'}{first} from {name[:40]}")
+                self.say(f"Added {new} {'song' if new == 1 else 'songs'} from {name[:40]}" + (f". Only the first {downloader.PLAYLIST_MAX} fit." if more else ""))
         self.refresh()
 
 
 if __name__ == "__main__":
     if WINDOWS:
-        import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tapelift")
     App().mainloop()

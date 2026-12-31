@@ -9,6 +9,10 @@ main() {
         Linux) base="${XDG_DATA_HOME:-$HOME/.local/share}/tapelift" ;;
         *) echo "This installer is for Mac and Linux. On Windows use install.ps1." >&2; exit 1 ;;
     esac
+    case "$(command -v curl || true)" in  # Ubuntu comes without curl, and the one from its store can't save in here
+        "" | */snap/*) get() { wget -qO "$2" "$1"; } ;;
+        *) get() { curl -fsSL "$1" -o "$2"; } ;;
+    esac
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     mkdir -p "$base/app"
@@ -17,7 +21,7 @@ main() {
     if [ -n "${TAPELIFT_SOURCE:-}" ]; then
         source=$TAPELIFT_SOURCE
     else
-        curl -fsSL https://github.com/mattlovescode/tapelift/archive/refs/heads/master.tar.gz -o "$tmp/app.tar.gz"
+        get https://github.com/mattlovescode/tapelift/archive/refs/heads/master.tar.gz "$tmp/app.tar.gz"
         tar -xzf "$tmp/app.tar.gz" -C "$tmp"
         source="$tmp/tapelift-master"
     fi
@@ -27,7 +31,7 @@ main() {
 
     echo "Getting the parts it needs (a few minutes on slow internet)..."
     if [ ! -x "$base/uv/uv" ]; then
-        curl -fsSL https://astral.sh/uv/install.sh -o "$tmp/uv.sh"
+        get https://astral.sh/uv/install.sh "$tmp/uv.sh"
         UV_UNMANAGED_INSTALL="$base/uv" sh "$tmp/uv.sh" -q
     fi
     export UV_PYTHON_INSTALL_DIR="$base/python"
@@ -51,6 +55,7 @@ main() {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
 </dict></plist>
 PLIST
         printf '#!/bin/sh\nexec "%s" "%s"\n' "$python" "$base/app/app.pyw" > "$bundle/Contents/MacOS/start"

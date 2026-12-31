@@ -2,6 +2,7 @@
 import subprocess
 import sys
 import tempfile
+import threading
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -35,8 +36,56 @@ assert [s.state for s in window.songs] == ["cancelled"] * 2 and window.clear_but
 gone = window.songs[0]
 window.clear()
 assert not window.songs
-window.events.put(("cancelled", gone, None))  # comes in late, after its row was cleared
+window.events.put(("cancelled", gone, None, gone.cancel))  # comes in late, after its row was cleared
 window.poll()
+
+# each song goes in the folder that was chosen when it was added
+here, there = window.folder, Path(tempfile.gettempdir())
+window.add("ccccccccccc", "One")
+window.folder = there
+window.add("ddddddddddd", "Two")
+assert window.add("ccccccccccc", "One") and not window.add("ddddddddddd", "Two")
+window.refresh()
+assert [s.folder for s in window.songs] == [here, there, there]
+
+# without internet a song waits and tries again, and Cancel still works at once
+d, song, real = app.downloader, window.songs[0], app.downloader.download
+answers = [d.Later(d.OFFLINE, 0), d.Later(d.BREAK, 0), (Path("one.mp3"), False)]
+
+
+def download(vid, folder, on_progress, cancelled):
+    answer = answers.pop(0)
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
+
+
+d.download = download
+window.fetch(song, song.cancel)
+kinds = [e[0] for e in list(window.events.queue)]
+window.poll()
+assert kinds == ["progress", "later", "later", "done"] and song.state == "done", kinds
+song = window.songs[1]
+answers[:] = [d.Later(d.OFFLINE, 60)]
+thread = threading.Thread(target=window.fetch, args=(song, song.cancel))
+thread.start()
+while song.note.cget("text") != d.OFFLINE + " Trying again...":
+    window.poll()
+song.press()
+thread.join(5)
+assert not thread.is_alive()
+window.poll()
+assert song.state == "cancelled"
+old = song.cancel
+song.press()  # try again: what the first go still reports doesn't count any more
+window.events.put(("progress", song, ("", 0.5), old))
+window.events.put(("failed", song, "late", old))
+window.poll()
+assert song.state == "waiting"
+d.download = real
+window.clear()
+window.clear()
+window.folder = here
 
 # a long playlist: only some songs have a row, and every song gets its turn
 for i in range(200):
@@ -45,19 +94,23 @@ window.refresh()
 assert len(window.songs) == 25 and window.more.cget("text") == "and 175 more" and not window.add(f"{199:011d}", "again")
 done = 0
 while waiting := [s for s in window.songs if s.state == "waiting"]:
-    window.events.put(("done", waiting[0], (Path(f"{waiting[0].vid}.mp3"), False)))
+    window.events.put(("done", waiting[0], (Path(f"{waiting[0].vid}.mp3"), False), waiting[0].cancel))
     window.poll()
     done += 1
     assert len(window.songs) <= 125
 assert done == 200 and not window.later and len(window.songs) == 100 and window.clear_button.cget("text") == "Clear list"
+window.update()
+window.songs[0].event_generate("<MouseWheel>", delta=-120)
+window.update()
+assert window.list._parent_canvas.yview()[0] > 0, "the list must scroll"
 window.destroy()
 
-d = app.downloader
 assert d.playlist_id("https://www.youtube.com/playlist?list=PLabc") == "PLabc"
 assert d.IN_PLAYLIST.search("https://www.youtube.com/watch?v=bbbbbbbbbbb&list=PLx") and not d.IN_PLAYLIST.search("https://www.youtube.com/watch?v=bbbbbbbbbbb&list=RDx")
 for said, word in {"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\u2019re not a bot. Use --cookies": "break", "ERROR: unable to download video data: HTTP Error 403: Forbidden": "refused",
                    "ERROR: [youtube] aaaaaaaaaaa: Private video. Sign in": "private", "ERROR: [youtube] aaaaaaaaaaa: Video unavailable. This video is not available in your country": "blocked",
-                   "ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm your age.": "age", "ERROR: [youtube] aaaaaaaaaaa: Something new. More": "Something new"}.items():
+                   "ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm your age.": "age", "ERROR: [youtube] aaaaaaaaaaa: Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour.": "break",
+                   "ERROR: Unable to download API page: HTTP Error 503: Service Unavailable": "break", "ERROR: \r[download] Got error: 446948 bytes read, 446948 more expected": "internet", "ERROR: [youtube] aaaaaaaaaaa: Something new. More": "Something new"}.items():
     assert word in d.friendly(said), (said, d.friendly(said))
 print("window ok, music folder:", app.downloader.MUSIC)
 

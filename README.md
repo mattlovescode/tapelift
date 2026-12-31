@@ -1,9 +1,11 @@
 <p align="center"><img src="assets/banner.png" width="100%" alt="Tapelift. Paste a YouTube link. Keep the song as an MP3."></p>
 
 <p align="center">
-  <b>Free. No ads, no account, no sketchy converter sites.</b><br>
-  Windows, Mac and Linux.
+  <a href="https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe"><img src="assets/download.png" height="56" alt="Download for Windows"></a><br>
+  <sub>Windows 10 or 11, 12 MB. On a Mac or Linux <a href="#mac-or-linux">it's one line</a>.</sub>
 </p>
+
+<p align="center"><b>Free. No ads, no account, no sketchy converter sites.</b></p>
 
 <p align="center">
   <picture>
@@ -12,55 +14,72 @@
   </picture>
 </p>
 
+## What it does
+
+<table>
+<tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist link adds up to 200 songs.</td></tr>
+<tr><td><b>Keeps going</b></td><td>Add more links while others download. Cancel or retry any of them.</td></tr>
+<tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art.</td></tr>
+<tr><td><b>No doubles</b></td><td>A song that's already in your folder isn't downloaded again.</td></tr>
+<tr><td><b>Fills itself in</b></td><td>Copy a YouTube link, switch to Tapelift, and it's already in the box.</td></tr>
+<tr><td><b>Stays working</b></td><td>YouTube changes often, so the downloader updates itself once a day.</td></tr>
+</table>
+
 ## Get it
 
-**Windows 10 or 11.** Open the Start menu, type `PowerShell`, open it, paste this and press Enter:
+### Windows
+
+1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it.
+2. If Windows says it protected your PC, press **More info**, then **Run anyway**. It says that about new apps that didn't pay for a certificate.
+3. Press **Install**. It gets everything it needs by itself, then Tapelift is on your desktop.
+
+<details>
+<summary>Rather paste a line?</summary>
+
+<br>Open the Start menu, type `PowerShell`, open it, paste this and press Enter:
 
 ```powershell
 irm https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.ps1 | iex
 ```
 
-**Mac or Linux.** Open Terminal, paste this and press Enter:
+</details>
+
+### Mac or Linux
+
+Open Terminal, paste this and press Enter:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.sh | sh
 ```
 
-Then open **Tapelift** from your desktop (Windows), Spotlight (Mac) or apps menu (Linux). You don't need anything else first, and it doesn't ask for admin rights.
+Then open **Tapelift** from Spotlight (Mac) or your apps menu (Linux).
 
-## What it does
-
-| | |
-|---|---|
-| **Songs and playlists** | Paste either one. A playlist link adds up to 200 songs. |
-| **Keeps going** | Add more links while others download. Cancel or retry any of them. |
-| **Tidy files** | Every MP3 has its title, artist and cover art. |
-| **No doubles** | A song that's already in your folder isn't downloaded again. |
-| **Fills itself in** | Copy a YouTube link, switch to Tapelift, and it's already in the box. |
-| **Stays working** | YouTube changes often, so the downloader updates itself once a day. |
+You don't need anything else first, and it doesn't ask for admin rights.
 
 ## Good to know
 
 - A link to one song inside a playlist gets just that song. For all of them, open the playlist's own page and copy that link.
 - Private, age-restricted and live videos don't work.
-- For a new version of the app, run the install line again.
+- For a new version of the app, download it or paste the line again.
 - Only download music you have the right to.
 
 <details>
 <summary><b>Remove it</b></summary>
 
-<br>Delete the shortcut and this folder:
+<br>If you used the Windows download, remove it like any other app, in Settings under Apps. Otherwise delete the shortcut and this folder:
 
 - **Windows:** `%LOCALAPPDATA%\tapelift`
 - **Mac:** `~/Library/Application Support/tapelift` (the app itself is in `~/Applications`)
 - **Linux:** `~/.local/share/tapelift` (the shortcut is `~/.local/share/applications/tapelift.desktop`)
+
+Your songs stay where they are.
 
 </details>
 
 <details>
 <summary><b>How it works</b></summary>
 
-<br>[`app.pyw`](app.pyw) is the window and [`downloader.py`](downloader.py) does the downloading, with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org). The installers put everything in one folder and don't touch the rest of your computer.
+<br>[`app.pyw`](app.pyw) is the window and [`downloader.py`](downloader.py) does the downloading, with [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [Deno](https://deno.com). The installers get those from where they're published, put everything in one folder and don't touch the rest of your computer. [`setup`](setup) makes the Windows download.
 
 </details>
 
