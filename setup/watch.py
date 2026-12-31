@@ -24,11 +24,17 @@ def windows(parent=None):
     return [h for h in found if user32.IsWindowVisible(h)]
 
 
+def spot(window):
+    r = wintypes.RECT()
+    user32.GetWindowRect(window, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
 pages, start, last = [], time.time(), 0
 end = start + 400
 while time.time() < end:
     time.sleep(0.4)
-    setup = next((h for h in windows() if text(h).startswith("Setup") or text(h).endswith("Setup")), None)
+    setup = next((h for h in windows() if (text(h).startswith("Setup") or text(h).endswith("Setup")) and spot(h)[2] - spot(h)[0] > 100), None)  # the setup also has an empty window
     if not setup:
         if pages:
             break
@@ -41,9 +47,7 @@ while time.time() < end:
         time.sleep(0.6)  # it needs a moment to draw
     if new or time.time() - last > 4:
         last = time.time()
-        r = wintypes.RECT()
-        user32.GetWindowRect(setup, ctypes.byref(r))
-        ImageGrab.grab((r.left, r.top, r.right, r.bottom)).save(f"page{len(pages)}-{int(last - start)}s.png")
+        ImageGrab.grab(spot(setup)).save(f"page{len(pages)}-{int(last - start)}s.png")
     for h in windows(setup):
         if text(h).replace("&", "") in ("Next >", "Next", "Install", "Finish") and user32.IsWindowEnabled(h):
             user32.PostMessageW(h, 0xF5, 0, 0)  # click

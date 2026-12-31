@@ -18,6 +18,14 @@ app = SourceFileLoader("ytapp", str(APP / "app.pyw")).load_module()
 app.App.work = lambda self: None  # nobody takes songs from the queue, so nothing is downloaded
 window = app.App()
 window.update()
+
+
+def hear():
+    """What poll() does, without starting another timer each time."""
+    while not window.events.empty():
+        window.hear(*window.events.get())
+
+
 assert window.winfo_width() > 100
 for link in "https://youtu.be/aaaaaaaaaaa?si=x", "https://www.youtube.com/watch?v=bbbbbbbbbbb&list=RDx", "https://youtu.be/aaaaaaaaaaa", "hello":
     window.link.delete(0, "end")
@@ -37,7 +45,7 @@ gone = window.songs[0]
 window.clear()
 assert not window.songs
 window.events.put(("cancelled", gone, None, gone.cancel))  # comes in late, after its row was cleared
-window.poll()
+hear()
 
 # each song goes in the folder that was chosen when it was added
 here, there = window.folder, Path(tempfile.gettempdir())
@@ -63,24 +71,24 @@ def download(vid, folder, on_progress, cancelled):
 d.download = download
 window.fetch(song, song.cancel)
 kinds = [e[0] for e in list(window.events.queue)]
-window.poll()
+hear()
 assert kinds == ["progress", "later", "later", "done"] and song.state == "done", kinds
 song = window.songs[1]
 answers[:] = [d.Later(d.OFFLINE, 60)]
 thread = threading.Thread(target=window.fetch, args=(song, song.cancel))
 thread.start()
 while song.note.cget("text") != d.OFFLINE + " Trying again...":
-    window.poll()
+    hear()
 song.press()
 thread.join(5)
 assert not thread.is_alive()
-window.poll()
+hear()
 assert song.state == "cancelled"
 old = song.cancel
 song.press()  # try again: what the first go still reports doesn't count any more
 window.events.put(("progress", song, ("", 0.5), old))
 window.events.put(("failed", song, "late", old))
-window.poll()
+hear()
 assert song.state == "waiting"
 d.download = real
 window.clear()
@@ -95,7 +103,7 @@ assert len(window.songs) == 25 and window.more.cget("text") == "and 175 more" an
 done = 0
 while waiting := [s for s in window.songs if s.state == "waiting"]:
     window.events.put(("done", waiting[0], (Path(f"{waiting[0].vid}.mp3"), False), waiting[0].cancel))
-    window.poll()
+    hear()
     done += 1
     assert len(window.songs) <= 125
 assert done == 200 and not window.later and len(window.songs) == 100 and window.clear_button.cget("text") == "Clear list"
