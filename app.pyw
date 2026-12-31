@@ -380,7 +380,9 @@ class App(ctk.CTk):
             self.events.put((kind, song, value, cancel))
 
         tell("progress", ("", 0))
-        for left in reversed(range(TRIES)):
+        left = TRIES
+        while True:
+            began = time.time()
             try:
                 if cancel.is_set():
                     raise downloader.Cancelled
@@ -388,7 +390,8 @@ class App(ctk.CTk):
             except downloader.Cancelled:
                 return tell("cancelled")
             except downloader.Later as error:
-                if not left:
+                left -= 1 if time.time() - began < 30 else 5  # one video that hangs every time shouldn't hold up the rest for long
+                if left <= 0:
                     return tell("failed", str(error))
                 tell("later", f"{error} Trying again...")
                 cancel.wait(error.wait)

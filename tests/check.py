@@ -75,6 +75,11 @@ window.fetch(song, song.cancel)
 kinds = [e[0] for e in list(window.events.queue)]
 hear()
 assert kinds == ["progress", "later", "later", "done"] and song.state == "done", kinds
+answers[:] = [d.Later(d.OFFLINE, 0)] * 99
+window.fetch(window.songs[1], window.songs[1].cancel)
+assert len(answers) == 99 - app.TRIES and list(window.events.queue)[-1][0] == "failed", "it must give up some time"
+hear()
+window.songs[1].wait()
 song = window.songs[1]
 answers[:] = [d.Later(d.OFFLINE, 60)]
 thread = threading.Thread(target=window.fetch, args=(song, song.cancel))
