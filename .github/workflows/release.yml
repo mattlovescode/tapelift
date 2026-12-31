@@ -5,12 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       version: {description: "Version, like 1.0", required: true}
-  push:
-    branches: [setup]
 permissions:
   contents: read
 env:
-  VERSION: ${{ inputs.version || '1.0' }}
+  VERSION: ${{ inputs.version }}
 jobs:
   make:
     runs-on: windows-2025
