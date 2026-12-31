@@ -1,0 +1,5 @@
+yt-dlp[default]
+customtkinter
+pillow
+deno
+imageio-ffmpeg

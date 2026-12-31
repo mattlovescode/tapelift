@@ -1,0 +1,38 @@
+# Installs the app on clean PCs and checks it opens and converts. Run it by hand from the Actions tab.
+name: Check on every system
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:YTMP3_SOURCE = $PWD
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\yt mp3 heaven.lnk")) { throw 'no shortcut' }
+          $base = "$env:LOCALAPPDATA\yt-mp3-heaven"
+          & "$base\venv\Scripts\python.exe" tests\check.py "$base\app"
+          exit $LASTEXITCODE
+      - name: Mac
+        if: runner.os == 'macOS'
+        run: |
+          YTMP3_SOURCE="$PWD" sh install.sh
+          base="$HOME/Library/Application Support/yt-mp3-heaven"
+          "$base/venv/bin/python" tests/check.py "$base/app"
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          YTMP3_SOURCE="$PWD" sh install.sh
+          base="$HOME/.local/share/yt-mp3-heaven"
+          xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
