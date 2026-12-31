@@ -14,10 +14,10 @@ import yt_dlp
 from yt_dlp.postprocessor import FFmpegExtractAudioPP
 
 app = SourceFileLoader("ytapp", str(APP / "app.pyw")).load_module()
+app.App.work = lambda self: None  # nobody takes songs from the queue, so nothing is downloaded
 window = app.App()
 window.update()
 assert window.winfo_width() > 100
-window.jobs = app.queue.Queue()  # nobody takes songs from this one, so nothing is downloaded
 for link in "https://youtu.be/aaaaaaaaaaa?si=x", "https://www.youtube.com/watch?v=bbbbbbbbbbb&list=RDx", "https://youtu.be/aaaaaaaaaaa", "hello":
     window.link.delete(0, "end")
     window.link.insert(0, link)
@@ -29,11 +29,36 @@ assert window.songs[0].state == "cancelled"
 window.songs[0].press()
 first, second, again = (window.jobs.get() for _ in range(3))
 assert first[1].is_set() and not again[1].is_set(), "a cancelled go must stay cancelled"
-window.songs[1].stop()
+assert window.clear_button.cget("text") == "Cancel all"
 window.clear()
-assert len(window.songs) == 1
-assert app.downloader.playlist_id("https://www.youtube.com/playlist?list=PLabc") == "PLabc"
+assert [s.state for s in window.songs] == ["cancelled"] * 2 and window.clear_button.cget("text") == "Clear list"
+gone = window.songs[0]
+window.clear()
+assert not window.songs
+window.events.put(("cancelled", gone, None))  # comes in late, after its row was cleared
+window.poll()
+
+# a long playlist: only some songs have a row, and every song gets its turn
+for i in range(200):
+    assert window.add(f"{i:011d}", f"Song {i}")
+window.refresh()
+assert len(window.songs) == 25 and window.more.cget("text") == "and 175 more" and not window.add(f"{199:011d}", "again")
+done = 0
+while waiting := [s for s in window.songs if s.state == "waiting"]:
+    window.events.put(("done", waiting[0], (Path(f"{waiting[0].vid}.mp3"), False)))
+    window.poll()
+    done += 1
+    assert len(window.songs) <= 125
+assert done == 200 and not window.later and len(window.songs) == 100 and window.clear_button.cget("text") == "Clear list"
 window.destroy()
+
+d = app.downloader
+assert d.playlist_id("https://www.youtube.com/playlist?list=PLabc") == "PLabc"
+assert d.IN_PLAYLIST.search("https://www.youtube.com/watch?v=bbbbbbbbbbb&list=PLx") and not d.IN_PLAYLIST.search("https://www.youtube.com/watch?v=bbbbbbbbbbb&list=RDx")
+for said, word in {"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\u2019re not a bot. Use --cookies": "break", "ERROR: unable to download video data: HTTP Error 403: Forbidden": "refused",
+                   "ERROR: [youtube] aaaaaaaaaaa: Private video. Sign in": "private", "ERROR: [youtube] aaaaaaaaaaa: Video unavailable. This video is not available in your country": "blocked",
+                   "ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm your age.": "age", "ERROR: [youtube] aaaaaaaaaaa: Something new. More": "Something new"}.items():
+    assert word in d.friendly(said), (said, d.friendly(said))
 print("window ok, music folder:", app.downloader.MUSIC)
 
 print(subprocess.run([deno.find_deno_bin(), "--version"], check=True, capture_output=True, text=True).stdout.split("\n")[0])

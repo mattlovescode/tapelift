@@ -9,7 +9,7 @@ import threading
 import time
 import tkinter
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
@@ -21,6 +21,7 @@ SETTINGS = Path(sys.prefix) / "tapelift.json"
 WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
 FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "DejaVu Sans"
 WORKERS = 2
+WAITING, ROWS = 25, 100  # rows in the list: more would make the window slow
 
 # (light, dark), taken from an old cassette: gray shell, blue label, orange and yellow stripes
 SHELL, LABEL, EDGE = ("#e8ebf0", "#12141c"), ("#ffffff", "#1c1f2b"), ("#cfd5df", "#323748")
@@ -121,6 +122,7 @@ class Song(ctk.CTkFrame):
             show(self.path)
         else:
             self.wait()
+        self.app.refresh()
 
     def stop(self):
         """A working song reports back once it has really stopped."""
@@ -136,8 +138,10 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__(fg_color=SHELL)
         self.title("Tapelift")
-        self.geometry("640x600")
+        room = int(self.winfo_screenheight() / ctk.ScalingTracker.get_window_scaling(self)) - 100
+        self.geometry(f"640x{min(600, room)}")
         self.minsize(520, 420)
+        self.protocol("WM_DELETE_WINDOW", self.close)
         if WINDOWS:
             self.iconbitmap(str(HERE / "assets" / "icon.ico"))
         else:
@@ -146,7 +150,8 @@ class App(ctk.CTk):
         self.jobs, self.events = queue.Queue(), queue.Queue()
         self.ready = threading.Event()
         self.folder = saved_folder()
-        self.songs = []
+        self.songs = []  # the rows in the list
+        self.later = []  # (video id, title) of songs that don't have a row yet
         self.reading = False
         self.last_link = None
 
@@ -173,10 +178,13 @@ class App(ctk.CTk):
         foot.pack(side="bottom", fill="x", pady=(12, 0))
         self.where = ctk.CTkLabel(foot, text="", text_color=FADED, font=(FONT, 12), anchor="w", width=60)
         self.where.pack(side="left", fill="x", expand=True)
+        buttons = []
         for text, command in ("Clear list", self.clear), ("Change folder", self.pick_folder), ("Open folder", self.open_folder):
-            ctk.CTkButton(foot, text=text, width=100, height=32, corner_radius=8, fg_color="transparent",
-                          hover_color=LABEL, border_width=1, border_color=EDGE, text_color=INK, font=(FONT, 12),
-                          command=command).pack(side="right", padx=(8, 0))
+            buttons.append(ctk.CTkButton(foot, text=text, width=100, height=32, corner_radius=8, fg_color="transparent",
+                                         hover_color=LABEL, border_width=1, border_color=EDGE, text_color=INK,
+                                         font=(FONT, 12), command=command))
+            buttons[-1].pack(side="right", padx=(8, 0))
+        self.clear_button = buttons[0]
 
         self.list = ctk.CTkScrollableFrame(box, fg_color="transparent", corner_radius=0, scrollbar_button_color=SHELL,
                                            scrollbar_button_hover_color=FADED)
@@ -184,6 +192,7 @@ class App(ctk.CTk):
         self.empty = ctk.CTkLabel(self.list, text="Your songs show up here.\nYou can keep adding links while others download.",
                                   text_color=FADED, font=(FONT, 13), justify="center")
         self.empty.pack(pady=70)
+        self.more = ctk.CTkLabel(self.list, text="", text_color=FADED, font=(FONT, 13))
         self.show_folder()
 
         self.link.bind("<Return>", lambda _: self.start())
@@ -227,15 +236,36 @@ class App(ctk.CTk):
         self.folder.mkdir(parents=True, exist_ok=True)
         show(self.folder)
 
+    def busy(self):
+        return [s for s in self.songs if s.state in ("waiting", "working")]
+
     def clear(self):
-        """Removes what's finished. Songs still waiting or downloading stay."""
-        for song in [s for s in self.songs if s.state not in ("waiting", "working")]:
-            self.songs.remove(song)
-            song.destroy()
-        if not self.songs:
+        """Cancels everything while songs are waiting or downloading. After that it empties the list."""
+        if self.busy():
+            self.later.clear()
+            for song in self.busy():
+                song.stop()
+        else:
+            for song in self.songs:
+                song.destroy()
+            self.songs.clear()
             self.empty.pack(pady=70)
             self.list.configure(scrollbar_button_color=SHELL)
-        self.say("")
+            self.say("")
+        self.refresh()
+
+    def refresh(self):
+        """Gives the next songs a row, drops the oldest saved ones from a very long list, and names the button."""
+        while self.later and sum(s.state == "waiting" for s in self.songs) < WAITING:
+            self.show_song(*self.later.pop(0))
+        for song in [s for s in self.songs if s.state == "done"][:max(0, len(self.songs) - ROWS)]:
+            self.songs.remove(song)
+            song.destroy()
+        self.more.pack_forget()
+        if self.later:
+            self.more.configure(text=f"and {len(self.later)} more")
+            self.more.pack(pady=(2, 10))
+        self.clear_button.configure(text="Cancel all" if self.busy() else "Clear list")
 
     def add(self, vid, title):
         """Returns False if the song is already in the list and doesn't need another go."""
@@ -245,12 +275,17 @@ class App(ctk.CTk):
                     song.wait()
                     return True
                 return False
+        if any(vid == v for v, _ in self.later):
+            return False
+        self.later.append((vid, title))
+        return True
+
+    def show_song(self, vid, title):
         self.empty.pack_forget()
         self.list.configure(scrollbar_button_color=EDGE)
         song = Song(self, vid, title)
         song.pack(fill="x", pady=(0, 8), padx=(0, 6))
         self.songs.append(song)
-        return True
 
     def start(self):
         link = self.link.get().strip()
@@ -258,7 +293,10 @@ class App(ctk.CTk):
             return
         vid = downloader.video_id(link)
         if vid:
-            self.say("" if self.add(vid, f"youtu.be/{vid}") else "That one is already in the list.")
+            if not self.add(vid, f"youtu.be/{vid}"):
+                self.say("That one is already in the list.")
+            else:
+                self.say("Just this song. For the whole playlist, paste the playlist's own link." if downloader.IN_PLAYLIST.search(link) else "")
         elif downloader.playlist_id(link):
             self.reading = True
             self.button.configure(state="disabled")
@@ -269,9 +307,18 @@ class App(ctk.CTk):
             return
         self.last_link = link
         self.link.delete(0, "end")
+        self.refresh()
+
+    def close(self):
+        if self.busy():
+            if not messagebox.askyesno("Tapelift", "Songs are still downloading. Stop them and close?", parent=self):
+                return
+            self.clear()
+        self.destroy()
 
     # ---------- other threads, which only talk to the window through events ----------
     def prepare(self):
+        downloader.tidy()
         update_downloader()
         self.ready.set()
 
@@ -303,29 +350,37 @@ class App(ctk.CTk):
                 self.events.put(("failed", song, f"Something went wrong: {downloader.friendly(error)}"))
 
     def poll(self):
-        while not self.events.empty():
-            kind, song, value = self.events.get()
-            if kind == "progress":
-                if not song.cancel.is_set():
-                    song.progress(*value)
-            elif kind == "done":
-                song.path, had = value
-                song.set("done", "Already in your folder" if had else "Saved", GOOD, "Show in folder")
-            elif kind == "cancelled":
-                song.set("cancelled", "Cancelled", button="Try again")
-            elif kind == "failed":
-                song.set("failed", value, BAD, "Try again")
+        try:
+            while not self.events.empty():
+                self.hear(*self.events.get())
+        finally:  # one bad event must not stop the list
+            self.after(50, self.poll)
+
+    def hear(self, kind, song, value):
+        if song and not song.winfo_exists():  # cancelled and cleared while it was still stopping
+            return
+        if kind == "progress":
+            if not song.cancel.is_set():
+                song.progress(*value)
+            return
+        if kind == "done":
+            song.path, had = value
+            song.set("done", "Already in your folder" if had else "Saved", GOOD, "Show in folder")
+        elif kind == "cancelled":
+            song.set("cancelled", "Cancelled", button="Try again")
+        elif kind == "failed":
+            song.set("failed", value, BAD, "Try again")
+        else:
+            self.reading = False
+            self.button.configure(state="normal")
+            if kind == "no playlist":
+                self.say(value, BAD)
             else:
-                self.reading = False
-                self.button.configure(state="normal")
-                if kind == "no playlist":
-                    self.say(value, BAD)
-                else:
-                    name, songs = value
-                    new = sum(self.add(*s) for s in songs)
-                    first = f" (the first {downloader.PLAYLIST_MAX})" if len(songs) == downloader.PLAYLIST_MAX else ""
-                    self.say(f"Added {new} {'song' if new == 1 else 'songs'}{first} from {name[:40]}")
-        self.after(50, self.poll)
+                name, songs = value
+                new = sum(self.add(*s) for s in songs)
+                first = f" (the first {downloader.PLAYLIST_MAX})" if len(songs) == downloader.PLAYLIST_MAX else ""
+                self.say(f"Added {new} {'song' if new == 1 else 'songs'}{first} from {name[:40]}")
+        self.refresh()
 
 
 if __name__ == "__main__":

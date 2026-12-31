@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import deno
@@ -17,6 +18,7 @@ VIDEO_ID = re.compile(
     r"(?:watch\?(?:[^\s#]*&)?v=|shorts/|live/|embed/))([\w-]{11})(?![\w-])"
 )
 PLAYLIST_ID = re.compile(r"(?:youtube|youtube-nocookie)\.com/playlist\?(?:[^\s#]*&)?list=([\w-]+)")
+IN_PLAYLIST = re.compile(r"[?&]list=(?!RD|WL|LL)")  # a song opened from a real playlist, not from a mix
 PLAYLIST_MAX = 200
 saving = threading.Lock()  # two songs with the same name can finish at the same time
 
@@ -101,19 +103,38 @@ def already_saved(folder, name, vid):
     return None
 
 
+# What yt-dlp says, and what that means. The first one that fits counts.
+MEANINGS = (
+    (r"getaddrinfo|failed to resolve|timed out|connection (?:refused|reset|aborted)|network is unreachable", "Can't reach YouTube. Check your internet."),
+    (r"not a bot|http error 429|too many requests", "YouTube wants a break from this internet connection. Try again later, or turn off your VPN."),
+    (r"http error 403|forbidden", "YouTube refused this one. Wait a few minutes and try again."),
+    (r"no space left|not enough space|errno 28", "Your disk is full."),
+    (r"private video", "That video is private."),
+    (r"confirm your age|age.restricted", "That video is age restricted, so it can't be downloaded."),
+    (r"members.only|join this channel", "That video is only for members of the channel."),
+    (r"in your country|in your location", "That video is blocked in your country."),
+    (r"premieres in|live event will begin", "That video isn't out yet."),
+    (r"unavailable|removed|not available", "That video isn't available."),
+)
+
+
 def friendly(error):
     text = re.sub(r"\x1b\[[\d;]*m", "", str(error))
-    low = text.lower()
-    if "getaddrinfo" in low or "failed to resolve" in low or "timed out" in low:
-        return "Can't reach YouTube. Check your internet."
-    if "private video" in low:
-        return "That video is private."
-    if "confirm your age" in low:
-        return "That video is age restricted, so it can't be downloaded."
-    if "unavailable" in low or "removed" in low:
-        return "That video isn't available."
+    for words, meaning in MEANINGS:
+        if re.search(words, text, re.I):
+            return meaning
     text = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?([\w-]{11}:\s*)?", "", text)
     return text.split(". ")[0].split("\n")[0][:160]
+
+
+def tidy():
+    """Removes what a download left behind when the app or the PC was shut off in the middle."""
+    for old in Path(tempfile.gettempdir()).glob("tapelift-*"):
+        try:
+            if old.is_dir() and time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def base_options(log=None):
@@ -169,7 +190,8 @@ def download(vid, folder, on_progress=lambda title, fraction: None, cancelled=la
         options = {
             **base_options(log),
             "format": "bestaudio/best",
-            "outtmpl": str(Path(tmp) / "%(title).150B.%(ext)s"),
+            "paths": {"home": tmp},
+            "outtmpl": "%(title).150B.%(ext)s",
             "windowsfilenames": True,
             "noplaylist": True,
             "writethumbnail": True,

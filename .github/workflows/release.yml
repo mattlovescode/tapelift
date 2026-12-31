@@ -1,0 +1,65 @@
+# Makes the Windows download and tries it on clean PCs. Run it by hand, then put the file under Releases:
+#   gh run download <run id> -n Tapelift-Setup && gh release create v<version> Tapelift-Setup.exe
+name: Make the download
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: "Version, like 1.0", required: true}
+  push:
+    branches: [setup]
+permissions:
+  contents: read
+env:
+  VERSION: ${{ inputs.version || '0.0' }}
+jobs:
+  make:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Put everything in one folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pip install -q uv
+          $env:UV_PYTHON_INSTALL_DIR = "$env:RUNNER_TEMP\python"
+          uv python install -q cpython-3.13-windows-x86_64
+          $found = Get-ChildItem "$env:RUNNER_TEMP\python" -Directory | Where-Object { $_.Name -match '^cpython-3\.13\.\d+-windows-x86_64' -and -not $_.LinkType }
+          New-Item -ItemType Directory out, out\app, out\uv | Out-Null
+          Copy-Item -Recurse $found.FullName out\python
+          Remove-Item out\python\Lib\EXTERNALLY-MANAGED
+          uv pip install -q --python out\python\python.exe -r requirements.txt
+          Copy-Item (Get-Command uv).Source out\uv
+          Copy-Item -Recurse app.pyw, downloader.py, requirements.txt, assets, LICENSE out\app
+          foreach ($unused in 'Lib\test', 'Lib\idlelib', 'Lib\turtledemo', 'Lib\ensurepip', 'include', 'libs') {
+            if (Test-Path "out\python\$unused") { Remove-Item -Recurse "out\python\$unused" }
+          }
+          out\python\python.exe -m compileall -q --invalidation-mode checked-hash out\python\Lib out\app
+      - name: Make the setup file
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Q "/DVersion=$env:VERSION" setup\windows.iss
+          if ($LASTEXITCODE) { exit 1 }
+          '{0:N0} MB' -f ((Get-Item Tapelift-Setup.exe).Length / 1MB)
+      - uses: actions/upload-artifact@v4
+        with: {name: Tapelift-Setup, path: Tapelift-Setup.exe, compression-level: 0}
+
+  try:
+    needs: make
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env: {PYTHONUTF8: 1}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with: {name: Tapelift-Setup}
+      - name: Install, check, open, update, remove
+        shell: powershell
+        run: .\setup\try.ps1
