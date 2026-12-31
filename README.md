@@ -29,8 +29,8 @@
 
 ### Windows
 
-1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it.
-2. If Windows says it protected your PC, press **More info**, then **Run anyway**. It says that about new apps that didn't pay for a certificate.
+1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back, choose **Keep**.
+2. If Windows says it protected your PC, press **More info**, then **Run anyway**. Both say that about new apps that didn't pay for a certificate.
 3. Press **Install**. It gets everything it needs by itself, then Tapelift is on your desktop.
 
 <details>
