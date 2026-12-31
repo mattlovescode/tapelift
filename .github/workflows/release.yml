@@ -32,6 +32,8 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          pip install -q pillow
+          python setup\pictures.py out
           & $iscc /Q "/DVersion=$env:VERSION" setup\windows.iss
           if ($LASTEXITCODE) { exit 1 }
           '{0:N0} MB' -f ((Get-Item Tapelift-Setup.exe).Length / 1MB)

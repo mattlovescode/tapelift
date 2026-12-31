@@ -24,7 +24,8 @@ def windows(parent=None):
     return [h for h in found if user32.IsWindowVisible(h)]
 
 
-pages, end = [], time.time() + 400
+pages, start, last = [], time.time(), 0
+end = start + 400
 while time.time() < end:
     time.sleep(0.4)
     setup = next((h for h in windows() if text(h).startswith("Setup") or text(h).endswith("Setup")), None)
@@ -33,12 +34,16 @@ while time.time() < end:
             break
         continue
     page = [t for t in (text(h).strip() for h in windows(setup)) if t and t != text(setup)]
-    if not pages or pages[-1] != page:
+    new = not pages or pages[-1] != page
+    if new:
         pages.append(page)
         print(f"{text(setup)}: {' | '.join(page)}", flush=True)
+        time.sleep(0.6)  # it needs a moment to draw
+    if new or time.time() - last > 4:
+        last = time.time()
         r = wintypes.RECT()
         user32.GetWindowRect(setup, ctypes.byref(r))
-        ImageGrab.grab((r.left, r.top, r.right, r.bottom)).save(f"page{len(pages)}.png")
+        ImageGrab.grab((r.left, r.top, r.right, r.bottom)).save(f"page{len(pages)}-{int(last - start)}s.png")
     for h in windows(setup):
         if text(h).replace("&", "") in ("Next >", "Next", "Install", "Finish") and user32.IsWindowEnabled(h):
             user32.SendMessageW(h, 0xF5, 0, 0)  # click

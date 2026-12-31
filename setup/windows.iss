@@ -17,6 +17,8 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 WizardStyle=modern
+WizardImageFile=..\out\side-*.bmp
+WizardSmallImageFile=..\out\small-*.bmp
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\app\assets\icon.ico
 OutputDir=..
@@ -26,7 +28,12 @@ Compression=lzma2/max
 [Messages]
 WizardPreparing=Getting Tapelift ready
 PreparingDesc=This can take a few minutes on slow internet.
-FinishedLabel=Tapelift is ready. It's on your desktop and in the Start menu.
+WizardReady=Ready when you are
+ReadyLabel1=Tapelift goes in your own user folder. It doesn't need admin rights.
+ReadyLabel2b=Press Install to start.
+FinishedHeadingLabel=Tapelift is ready
+FinishedLabel=You'll find it on your desktop and in the Start menu.
+ClickFinish=
 
 [Files]
 Source: "..\out\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs ignoreversion

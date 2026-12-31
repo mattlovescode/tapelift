@@ -138,8 +138,9 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__(fg_color=SHELL)
         self.title("Tapelift")
-        room = int(self.winfo_screenheight() / ctk.ScalingTracker.get_window_scaling(self)) - 100
-        self.geometry(f"640x{min(600, room)}")
+        scale, across, down = ctk.ScalingTracker.get_window_scaling(self), self.winfo_screenwidth(), self.winfo_screenheight()
+        height = min(600, int(down / scale) - 100)
+        self.geometry(f"640x{height}+{int(across - 640 * scale) // 2}+{max(0, int(down - (height + 80) * scale) // 2)}")
         self.minsize(520, 420)
         self.protocol("WM_DELETE_WINDOW", self.close)
         if WINDOWS:
