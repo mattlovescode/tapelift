@@ -1,25 +1,25 @@
 #!/bin/sh
-# Installs yt mp3 heaven for the current user on Mac or Linux. No sudo needed.
+# Installs Tapelift for the current user on Mac or Linux. No sudo needed.
 set -eu
 
 main() {
     system=$(uname -s)
     case "$system" in
-        Darwin) base="$HOME/Library/Application Support/yt-mp3-heaven" ;;
-        Linux) base="${XDG_DATA_HOME:-$HOME/.local/share}/yt-mp3-heaven" ;;
+        Darwin) base="$HOME/Library/Application Support/tapelift" ;;
+        Linux) base="${XDG_DATA_HOME:-$HOME/.local/share}/tapelift" ;;
         *) echo "This installer is for Mac and Linux. On Windows use install.ps1." >&2; exit 1 ;;
     esac
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     mkdir -p "$base/app"
 
-    echo "Getting yt mp3 heaven..."
-    if [ -n "${YTMP3_SOURCE:-}" ]; then
-        source=$YTMP3_SOURCE
+    echo "Getting Tapelift..."
+    if [ -n "${TAPELIFT_SOURCE:-}" ]; then
+        source=$TAPELIFT_SOURCE
     else
-        curl -fsSL https://github.com/mattlovescode/yt-mp3-heaven/archive/refs/heads/master.tar.gz -o "$tmp/app.tar.gz"
+        curl -fsSL https://github.com/mattlovescode/tapelift/archive/refs/heads/master.tar.gz -o "$tmp/app.tar.gz"
         tar -xzf "$tmp/app.tar.gz" -C "$tmp"
-        source="$tmp/yt-mp3-heaven-master"
+        source="$tmp/tapelift-master"
     fi
     for item in app.pyw downloader.py requirements.txt assets; do
         cp -R "$source/$item" "$base/app/"
@@ -36,7 +36,7 @@ main() {
     "$base/uv/uv" pip install -q --no-config --no-cache -U --python "$python" -r "$base/app/requirements.txt"
 
     if [ "$system" = Darwin ]; then
-        bundle="$HOME/Applications/yt mp3 heaven.app"
+        bundle="$HOME/Applications/Tapelift.app"
         rm -rf "$bundle"
         mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
         cp "$base/app/assets/icon.icns" "$bundle/Contents/Resources/icon.icns"
@@ -44,8 +44,8 @@ main() {
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>yt mp3 heaven</string>
-<key>CFBundleIdentifier</key><string>com.github.mattlovescode.yt-mp3-heaven</string>
+<key>CFBundleName</key><string>Tapelift</string>
+<key>CFBundleIdentifier</key><string>com.github.mattlovescode.tapelift</string>
 <key>CFBundleExecutable</key><string>start</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -55,20 +55,20 @@ main() {
 PLIST
         printf '#!/bin/sh\nexec "%s" "%s"\n' "$python" "$base/app/app.pyw" > "$bundle/Contents/MacOS/start"
         chmod +x "$bundle/Contents/MacOS/start"
-        echo 'Done. Open "yt mp3 heaven" from Spotlight or the Applications folder in your home folder.'
+        echo 'Done. Open "Tapelift" from Spotlight or the Applications folder in your home folder.'
     else
         launchers="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
         mkdir -p "$launchers"
-        cat > "$launchers/yt-mp3-heaven.desktop" <<DESKTOP
+        cat > "$launchers/tapelift.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=yt mp3 heaven
+Name=Tapelift
 Comment=Paste a YouTube link, get an MP3
 Exec="$python" "$base/app/app.pyw"
 Icon=$base/app/assets/icon.png
 Categories=AudioVideo;Audio;
 DESKTOP
-        echo 'Done. Open "yt mp3 heaven" from your apps menu.'
+        echo 'Done. Open "Tapelift" from your apps menu.'
     fi
 }
 

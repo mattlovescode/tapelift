@@ -16,8 +16,23 @@ from yt_dlp.postprocessor import FFmpegExtractAudioPP
 app = SourceFileLoader("ytapp", str(APP / "app.pyw")).load_module()
 window = app.App()
 window.update()
-window.link.insert(0, "https://youtu.be/aaaaaaaaaaa?si=x")
 assert window.winfo_width() > 100
+window.jobs = app.queue.Queue()  # nobody takes songs from this one, so nothing is downloaded
+for link in "https://youtu.be/aaaaaaaaaaa?si=x", "https://www.youtube.com/watch?v=bbbbbbbbbbb&list=RDx", "https://youtu.be/aaaaaaaaaaa", "hello":
+    window.link.delete(0, "end")
+    window.link.insert(0, link)
+    window.start()
+    window.update()
+assert [s.vid for s in window.songs] == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+window.songs[0].press()
+assert window.songs[0].state == "cancelled"
+window.songs[0].press()
+first, second, again = (window.jobs.get() for _ in range(3))
+assert first[1].is_set() and not again[1].is_set(), "a cancelled go must stay cancelled"
+window.songs[1].stop()
+window.clear()
+assert len(window.songs) == 1
+assert app.downloader.playlist_id("https://www.youtube.com/playlist?list=PLabc") == "PLabc"
 window.destroy()
 print("window ok, music folder:", app.downloader.MUSIC)
 

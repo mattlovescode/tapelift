@@ -1,4 +1,5 @@
-"""yt mp3 heaven: paste a YouTube link, get an MP3 in your Music folder."""
+"""Tapelift: paste YouTube links, get MP3s."""
+import json
 import os
 import queue
 import shutil
@@ -8,6 +9,7 @@ import threading
 import time
 import tkinter
 from pathlib import Path
+from tkinter import filedialog
 
 import customtkinter as ctk
 
@@ -15,11 +17,17 @@ import downloader
 
 HERE = Path(__file__).resolve().parent
 STAMP = Path(sys.prefix) / "last-update"
+SETTINGS = Path(sys.prefix) / "tapelift.json"
 WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
 FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "DejaVu Sans"
-RED, RED_DARK = "#e11d48", "#be123c"
-BG, CARD, LINE = "#141416", "#1e1e22", "#33333a"
-TEXT, DIM, BAD, GOOD = "#f4f4f5", "#a1a1aa", "#fda4af", "#86efac"
+WORKERS = 2
+
+# (light, dark), taken from an old cassette: gray shell, blue label, orange and yellow stripes
+SHELL, LABEL, EDGE = ("#e8ebf0", "#12141c"), ("#ffffff", "#1c1f2b"), ("#cfd5df", "#323748")
+INK, FADED = ("#14161f", "#f2f4f8"), ("#565e70", "#a0a8ba")
+BLUE, BLUE_DARK = ("#2447f5", "#3f5efb"), ("#1a35c4", "#2447f5")
+GOOD, BAD = ("#0b7a4b", "#5fd6a0"), ("#c2261b", "#ff9b8f")
+STRIPES = ("#2447f5", "#ff5a1f", "#ffc53d")
 
 
 def bold(size):
@@ -49,131 +57,279 @@ def update_downloader():
         pass
 
 
+def saved_folder():
+    try:
+        folder = Path(json.loads(SETTINGS.read_text("utf-8"))["folder"])
+        return folder if folder.is_dir() else downloader.MUSIC
+    except (OSError, ValueError, KeyError, TypeError):
+        return downloader.MUSIC
+
+
+def show(path):
+    """Opens a folder, or the folder a song is in with the song selected."""
+    if WINDOWS:
+        subprocess.Popen(f'explorer /select,"{path}"') if path.is_file() else os.startfile(path)
+    elif MAC:
+        subprocess.Popen(["open", "-R", str(path)] if path.is_file() else ["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent if path.is_file() else path)])
+
+
+class Song(ctk.CTkFrame):
+    """One line in the list. Only the window's own thread touches it."""
+
+    def __init__(self, app, vid, title):
+        super().__init__(app.list, fg_color=LABEL, corner_radius=10, border_width=1, border_color=EDGE)
+        self.app, self.vid, self.path = app, vid, None
+        self.grid_columnconfigure(0, weight=1)
+        self.title = ctk.CTkLabel(self, text=title, text_color=INK, font=bold(13), anchor="w", height=20, width=100)
+        self.title.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=(10, 0))
+        self.note = ctk.CTkLabel(self, text="", text_color=FADED, font=(FONT, 12), anchor="w", height=18)
+        self.note.grid(row=1, column=0, sticky="ew", padx=(14, 8), pady=(0, 10))
+        self.bar = ctk.CTkProgressBar(self, height=4, corner_radius=2, fg_color=EDGE, progress_color=STRIPES[1])
+        self.button = ctk.CTkButton(self, text="", width=112, height=30, corner_radius=8, fg_color="transparent",
+                                    hover_color=SHELL, border_width=1, border_color=EDGE, text_color=INK,
+                                    font=(FONT, 12), command=self.press)
+        self.button.grid(row=0, column=1, rowspan=2, padx=(0, 12))
+        self.wait()
+
+    def set(self, state, note, color=FADED, button=None):
+        self.state = state
+        self.note.configure(text=note, text_color=color)
+        if button:
+            self.button.configure(text=button, state="normal")
+        if state != "working":
+            self.bar.grid_forget()
+
+    def wait(self):
+        self.cancel = threading.Event()  # a new one each time, so a cancelled go in the queue stays cancelled
+        self.set("waiting", "Waiting", button="Cancel")
+        self.app.jobs.put((self, self.cancel))
+
+    def progress(self, title, fraction):
+        if title:
+            self.title.configure(text=title)
+        if self.state != "working":
+            self.bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 10))
+        self.bar.set(1 if fraction is None else fraction)
+        self.set("working", "Making the MP3" if fraction is None else f"Downloading, {fraction:.0%}")
+
+    def press(self):
+        if self.state in ("waiting", "working"):
+            self.stop()
+        elif self.state == "done" and self.path.exists():
+            show(self.path)
+        else:
+            self.wait()
+
+    def stop(self):
+        """A working song reports back once it has really stopped."""
+        self.cancel.set()
+        if self.state == "waiting":
+            self.set("cancelled", "Cancelled", button="Try again")
+        else:
+            self.note.configure(text="Stopping")
+            self.button.configure(state="disabled")
+
+
 class App(ctk.CTk):
     def __init__(self):
-        super().__init__(fg_color=BG)
-        self.title("yt mp3 heaven")
-        self.geometry("560x270")
-        self.resizable(False, False)
+        super().__init__(fg_color=SHELL)
+        self.title("Tapelift")
+        self.geometry("640x600")
+        self.minsize(520, 420)
         if WINDOWS:
             self.iconbitmap(str(HERE / "assets" / "icon.ico"))
         else:
             self.icon = tkinter.PhotoImage(file=str(HERE / "assets" / "icon.png"))
             self.iconphoto(True, self.icon)
         self.jobs, self.events = queue.Queue(), queue.Queue()
-        self.busy = False
+        self.ready = threading.Event()
+        self.folder = saved_folder()
+        self.songs = []
+        self.reading = False
         self.last_link = None
-        self.saved = None
 
+        for color in STRIPES:
+            ctk.CTkFrame(self, height=5, corner_radius=0, fg_color=color).pack(fill="x")
         box = ctk.CTkFrame(self, fg_color="transparent")
-        box.pack(fill="both", expand=True, padx=28, pady=24)
-        ctk.CTkLabel(box, text="Paste a YouTube link", text_color=TEXT,
-                     font=bold(22)).pack(anchor="w")
+        box.pack(fill="both", expand=True, padx=26, pady=(20, 18))
 
+        ctk.CTkLabel(box, text="Paste a YouTube link", text_color=INK, font=bold(24)).pack(anchor="w")
         row = ctk.CTkFrame(box, fg_color="transparent")
-        row.pack(fill="x", pady=(14, 18))
-        self.link = ctk.CTkEntry(row, height=44, corner_radius=10, fg_color=CARD, border_color=LINE,
-                                 text_color=TEXT, placeholder_text="https://youtube.com/watch?v=...",
-                                 placeholder_text_color=DIM, font=(FONT, 14))
+        row.pack(fill="x", pady=(12, 4))
+        self.link = ctk.CTkEntry(row, height=46, corner_radius=10, fg_color=LABEL, border_color=EDGE, text_color=INK,
+                                 placeholder_text="A song or a whole playlist", placeholder_text_color=FADED,
+                                 font=(FONT, 14))
         self.link.pack(side="left", fill="x", expand=True, padx=(0, 10))
-        self.button = ctk.CTkButton(row, text="Get MP3", width=110, height=44, corner_radius=10,
-                                    fg_color=RED, hover_color=RED_DARK, text_color="#ffffff",
-                                    text_color_disabled="#fecdd3",
+        self.button = ctk.CTkButton(row, text="Get MP3", width=116, height=46, corner_radius=10, fg_color=BLUE,
+                                    hover_color=BLUE_DARK, text_color="#ffffff", text_color_disabled="#dfe5ff",
                                     font=bold(14), command=self.start)
         self.button.pack(side="left")
+        self.status = ctk.CTkLabel(box, text="", text_color=FADED, font=(FONT, 13), anchor="w", height=24)
+        self.status.pack(fill="x", pady=(0, 4))
 
-        self.status = ctk.CTkLabel(box, text="", text_color=DIM, font=(FONT, 13),
-                                   anchor="w", justify="left", wraplength=500, height=40)
-        self.status.pack(fill="x")
-        self.bar = ctk.CTkProgressBar(box, height=6, fg_color=LINE, progress_color=RED)
-        self.bar.set(0)
+        foot = ctk.CTkFrame(box, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", pady=(12, 0))
+        self.where = ctk.CTkLabel(foot, text="", text_color=FADED, font=(FONT, 12), anchor="w", width=60)
+        self.where.pack(side="left", fill="x", expand=True)
+        for text, command in ("Clear list", self.clear), ("Change folder", self.pick_folder), ("Open folder", self.open_folder):
+            ctk.CTkButton(foot, text=text, width=100, height=32, corner_radius=8, fg_color="transparent",
+                          hover_color=LABEL, border_width=1, border_color=EDGE, text_color=INK, font=(FONT, 12),
+                          command=command).pack(side="right", padx=(8, 0))
 
-        self.folder = ctk.CTkButton(box, text="Open Music folder", width=140, height=32, corner_radius=8,
-                                    fg_color="transparent", hover_color=CARD, border_width=1,
-                                    border_color=LINE, text_color=TEXT, font=(FONT, 13),
-                                    command=self.open_folder)
-        self.folder.pack(side="bottom", anchor="w")
+        self.list = ctk.CTkScrollableFrame(box, fg_color="transparent", corner_radius=0, scrollbar_button_color=SHELL,
+                                           scrollbar_button_hover_color=FADED)
+        self.list.pack(fill="both", expand=True)
+        self.empty = ctk.CTkLabel(self.list, text="Your songs show up here.\nYou can keep adding links while others download.",
+                                  text_color=FADED, font=(FONT, 13), justify="center")
+        self.empty.pack(pady=70)
+        self.show_folder()
 
         self.link.bind("<Return>", lambda _: self.start())
         # A pasted link replaces the old one instead of joining onto it.
         self.link.bind("<<Paste>>", lambda _: self.link.delete(0, "end"))
         self.bind("<FocusIn>", self.fill_from_clipboard)
-        threading.Thread(target=self.work, daemon=True).start()
+        threading.Thread(target=self.prepare, daemon=True).start()
+        for _ in range(WORKERS):
+            threading.Thread(target=self.work, daemon=True).start()
         self.after(50, self.poll)
 
+    # ---------- the window ----------
     def fill_from_clipboard(self, event):
         """Coming back with a copied YouTube link fills the empty box."""
-        if event.widget is not self or self.busy or self.link.get():
+        if event.widget is not self or self.link.get():
             return
         try:
             text = self.clipboard_get().strip()
         except Exception:  # empty, or an image
             return
-        if len(text) < 300 and downloader.video_id(text) and text != self.last_link:
+        if len(text) < 300 and text != self.last_link and (downloader.video_id(text) or downloader.playlist_id(text)):
             self.link.insert(0, text)
 
-    def say(self, text, color=DIM):
+    def say(self, text, color=FADED):
         self.status.configure(text=text, text_color=color)
+
+    def show_folder(self):
+        name = str(self.folder)
+        home = str(Path.home())
+        name = "~" + name[len(home):] if name.startswith(home) and not WINDOWS else name
+        self.where.configure(text="Saves to " + (name if len(name) < 34 else "..." + name[-31:]))
+
+    def pick_folder(self):
+        chosen = filedialog.askdirectory(parent=self, initialdir=self.folder, title="Where should songs go?")
+        if chosen:
+            self.folder = Path(chosen)
+            SETTINGS.write_text(json.dumps({"folder": str(self.folder)}), "utf-8")
+            self.show_folder()
+
+    def open_folder(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        show(self.folder)
+
+    def clear(self):
+        """Removes what's finished. Songs still waiting or downloading stay."""
+        for song in [s for s in self.songs if s.state not in ("waiting", "working")]:
+            self.songs.remove(song)
+            song.destroy()
+        if not self.songs:
+            self.empty.pack(pady=70)
+            self.list.configure(scrollbar_button_color=SHELL)
+        self.say("")
+
+    def add(self, vid, title):
+        """Returns False if the song is already in the list and doesn't need another go."""
+        for song in self.songs:
+            if song.vid == vid:
+                if song.state in ("failed", "cancelled"):
+                    song.wait()
+                    return True
+                return False
+        self.empty.pack_forget()
+        self.list.configure(scrollbar_button_color=EDGE)
+        song = Song(self, vid, title)
+        song.pack(fill="x", pady=(0, 8), padx=(0, 6))
+        self.songs.append(song)
+        return True
 
     def start(self):
         link = self.link.get().strip()
-        if self.busy or not link:
+        if not link or self.reading:
             return
-        self.busy, self.last_link = True, link
-        self.button.configure(state="disabled", text="Working")
-        self.say("Finding the song...")
-        self.bar.set(0)
-        self.bar.pack(fill="x", pady=(4, 0))
-        self.jobs.put(link)
+        vid = downloader.video_id(link)
+        if vid:
+            self.say("" if self.add(vid, f"youtu.be/{vid}") else "That one is already in the list.")
+        elif downloader.playlist_id(link):
+            self.reading = True
+            self.button.configure(state="disabled")
+            self.say("Reading the playlist...")
+            threading.Thread(target=self.read_playlist, args=(link,), daemon=True).start()
+        else:
+            self.say("That's not a YouTube link to a song or playlist.", BAD)
+            return
+        self.last_link = link
+        self.link.delete(0, "end")
+
+    # ---------- other threads, which only talk to the window through events ----------
+    def prepare(self):
+        update_downloader()
+        self.ready.set()
+
+    def read_playlist(self, link):
+        self.ready.wait()
+        try:
+            self.events.put(("playlist", None, downloader.playlist(link)))
+        except downloader.DownloadError as error:
+            self.events.put(("no playlist", None, str(error)))
+        except Exception as error:
+            self.events.put(("no playlist", None, f"Something went wrong: {downloader.friendly(error)}"))
 
     def work(self):
-        """The only thread that downloads. It talks to the window through events."""
-        update_downloader()
+        self.ready.wait()
         while True:
-            link = self.jobs.get()
+            song, cancel = self.jobs.get()
+            if cancel.is_set():
+                continue
             try:
-                path = downloader.download(link, lambda *p: self.events.put(("progress", p)))
-                self.events.put(("done", path))
+                self.events.put(("progress", song, ("", 0)))
+                result = downloader.download(song.vid, self.folder, cancelled=cancel.is_set,
+                                             on_progress=lambda *p, s=song: self.events.put(("progress", s, p)))
+                self.events.put(("done", song, result))
+            except downloader.Cancelled:
+                self.events.put(("cancelled", song, None))
             except downloader.DownloadError as error:
-                self.events.put(("failed", str(error)))
+                self.events.put(("failed", song, str(error)))
             except Exception as error:
-                self.events.put(("failed", f"Something went wrong: {downloader.friendly(error)}"))
+                self.events.put(("failed", song, f"Something went wrong: {downloader.friendly(error)}"))
 
     def poll(self):
         while not self.events.empty():
-            kind, value = self.events.get()
+            kind, song, value = self.events.get()
             if kind == "progress":
-                title, fraction = value
-                self.bar.set(1 if fraction is None else fraction)
-                self.say(f"{'Converting' if fraction is None else 'Downloading'}: {title}")
-                continue
-            self.busy = False
-            self.button.configure(state="normal", text="Get MP3")
-            self.bar.pack_forget()
-            if kind == "done":
-                self.saved = value
-                self.link.delete(0, "end")
-                self.say(f"Saved: {value.stem}", GOOD)
+                if not song.cancel.is_set():
+                    song.progress(*value)
+            elif kind == "done":
+                song.path, had = value
+                song.set("done", "Already in your folder" if had else "Saved", GOOD, "Show in folder")
+            elif kind == "cancelled":
+                song.set("cancelled", "Cancelled", button="Try again")
+            elif kind == "failed":
+                song.set("failed", value, BAD, "Try again")
             else:
-                self.say(value, BAD)
+                self.reading = False
+                self.button.configure(state="normal")
+                if kind == "no playlist":
+                    self.say(value, BAD)
+                else:
+                    name, songs = value
+                    new = sum(self.add(*s) for s in songs)
+                    first = f" (the first {downloader.PLAYLIST_MAX})" if len(songs) == downloader.PLAYLIST_MAX else ""
+                    self.say(f"Added {new} {'song' if new == 1 else 'songs'}{first} from {name[:40]}")
         self.after(50, self.poll)
-
-    def open_folder(self):
-        song = self.saved if self.saved and self.saved.exists() else None
-        downloader.MUSIC.mkdir(parents=True, exist_ok=True)
-        if WINDOWS and song:
-            subprocess.Popen(f'explorer /select,"{song}"')
-        elif WINDOWS:
-            os.startfile(downloader.MUSIC)
-        elif MAC:
-            subprocess.Popen(["open", "-R", str(song)] if song else ["open", str(downloader.MUSIC)])
-        else:
-            subprocess.Popen(["xdg-open", str(downloader.MUSIC)])
 
 
 if __name__ == "__main__":
     if WINDOWS:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ytmp3heaven")
-    ctk.set_appearance_mode("dark")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tapelift")
     App().mainloop()
