@@ -23,19 +23,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           pip install -q uv
-          $env:UV_PYTHON_INSTALL_DIR = "$env:RUNNER_TEMP\python"
-          uv python install -q cpython-3.13-windows-x86_64
-          $found = Get-ChildItem "$env:RUNNER_TEMP\python" -Directory | Where-Object { $_.Name -match '^cpython-3\.13\.\d+-windows-x86_64' -and -not $_.LinkType }
-          New-Item -ItemType Directory out, out\app, out\uv | Out-Null
-          Copy-Item -Recurse $found.FullName out\python
-          Remove-Item out\python\Lib\EXTERNALLY-MANAGED
-          uv pip install -q --python out\python\python.exe -r requirements.txt
+          New-Item -ItemType Directory out\app, out\uv | Out-Null
           Copy-Item (Get-Command uv).Source out\uv
-          Copy-Item -Recurse app.pyw, downloader.py, requirements.txt, assets, LICENSE out\app
-          foreach ($unused in 'Lib\test', 'Lib\idlelib', 'Lib\turtledemo', 'Lib\ensurepip', 'include', 'libs') {
-            if (Test-Path "out\python\$unused") { Remove-Item -Recurse "out\python\$unused" }
-          }
-          out\python\python.exe -m compileall -q --invalidation-mode checked-hash out\python\Lib out\app
+          Copy-Item (Get-ChildItem -Recurse "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')\uv-*" -Filter LICENSE-MIT).FullName out\uv\LICENSE
+          Copy-Item -Recurse app.pyw, downloader.py, requirements.txt, assets out\app
       - name: Make the setup file
         shell: pwsh
         run: |
@@ -63,3 +54,6 @@ jobs:
       - name: Install, check, open, update, remove
         shell: powershell
         run: .\setup\try.ps1
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'windows-2025'
+        with: {name: pictures, path: "*.png"}

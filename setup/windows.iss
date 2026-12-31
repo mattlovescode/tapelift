@@ -1,4 +1,5 @@
 ; Makes Tapelift-Setup.exe with Inno Setup. .github/workflows/release.yml puts everything it needs in "out" first.
+; It gets Python, yt-dlp, FFmpeg and Deno from where they are published, like install.ps1 does, and ends up with the same folder.
 [Setup]
 AppId=tapelift
 AppName=Tapelift
@@ -21,26 +22,48 @@ UninstallDisplayIcon={app}\app\assets\icon.ico
 OutputDir=..
 OutputBaseFilename=Tapelift-Setup
 Compression=lzma2/max
-SolidCompression=yes
-TimeStampsInUTC=yes
 
 [Messages]
+WizardPreparing=Getting Tapelift ready
+PreparingDesc=This can take a few minutes on slow internet.
 FinishedLabel=Tapelift is ready. It's on your desktop and in the Start menu.
 
-[InstallDelete]
-; parts of an older version
-Type: filesandordirs; Name: "{app}\python"
-Type: filesandordirs; Name: "{app}\venv"
-
 [Files]
-Source: "..\out\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "..\out\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs ignoreversion
+Source: "..\out\uv\*"; DestDir: "{app}\uv"; Flags: ignoreversion
 
 [Icons]
-Name: "{autodesktop}\Tapelift"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; IconFilename: "{app}\app\assets\icon.ico"; AppUserModelID: "tapelift"
-Name: "{autoprograms}\Tapelift"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; IconFilename: "{app}\app\assets\icon.ico"; AppUserModelID: "tapelift"
+Name: "{autodesktop}\Tapelift"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; IconFilename: "{app}\app\assets\icon.ico"; AppUserModelID: "tapelift"
+Name: "{autoprograms}\Tapelift"; Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; IconFilename: "{app}\app\assets\icon.ico"; AppUserModelID: "tapelift"
 
 [Run]
-Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; Description: "Open Tapelift"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: """{app}\app\app.pyw"""; WorkingDir: "{app}\app"; Description: "Open Tapelift"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function SetEnv(Name, Value: String): Boolean; external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+function Get(What, Arguments: String): Boolean;
+var
+  Code: Integer;
+begin
+  WizardForm.PreparingLabel.Caption := What;
+  Code := -1;
+  Result := Exec(ExpandConstant('{tmp}\uv.exe'), ExpandConstant(Arguments), '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Log(Format('%s ended with %d', [What, Code]));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  ExtractTemporaryFile('uv.exe');
+  ExtractTemporaryFile('requirements.txt');
+  SetEnv('UV_PYTHON_INSTALL_DIR', ExpandConstant('{app}\python'));
+  { Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine. }
+  if Get('Getting Python...', 'venv -q --no-config --allow-existing --managed-python --python cpython-3.13-windows-x86_64 "{app}\venv"')
+    and Get('Getting the downloader and the MP3 maker...', 'pip install -q --no-config --no-cache -U --python "{app}\venv\Scripts\python.exe" -r "{tmp}\requirements.txt"') then
+    Result := ''
+  else
+    Result := 'Something couldn''t be downloaded. Check your internet, close Tapelift if it''s open, and open this file again.';
+end;

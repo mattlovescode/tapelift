@@ -1,22 +1,35 @@
 # Installs Tapelift-Setup.exe on a spare PC, checks it, opens it from the desktop and removes it again.
 $ErrorActionPreference = 'Stop'
 $base = "$env:LOCALAPPDATA\tapelift"
+$python = "$base\venv\Scripts\python.exe"
 $shortcut = "$([Environment]::GetFolderPath('Desktop'))\Tapelift.lnk"
 $quiet = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
 
-$setup = Start-Process .\Tapelift-Setup.exe "$quiet /LOG=setup.log" -Wait -PassThru
-if ($setup.ExitCode) { Get-Content setup.log -Tail 30; throw "setup ended with $($setup.ExitCode)" }
+# without internet it must say so, and not leave a shortcut that doesn't work
+$env:HTTPS_PROXY = 'http://127.0.0.1:9'
+$setup = Start-Process .\Tapelift-Setup.exe $quiet -Wait -PassThru
+$env:HTTPS_PROXY = $null
+if (-not $setup.ExitCode -or (Test-Path $shortcut)) { throw "no internet: ended with $($setup.ExitCode)" }
+"no internet: stops with $($setup.ExitCode)"
+
+# the way a person does it, with pictures of every page
+pip install -q pillow
+$setup = Start-Process .\Tapelift-Setup.exe '/LOG=setup.log' -PassThru
+python setup\watch.py Tapelift
+if ($LASTEXITCODE) { Get-Content setup.log -Tail 30; exit 1 }
+$setup.WaitForExit(20000) | Out-Null
 if (-not (Test-Path $shortcut)) { throw 'no shortcut' }
 'installed: {0:N0} MB' -f ((Get-ChildItem -Recurse $base | Measure-Object Length -Sum).Sum / 1MB)
 
-& "$base\python\python.exe" tests\check.py "$base\app"
+& $python tests\check.py "$base\app"
 if ($LASTEXITCODE) { exit 1 }
 
-# the daily update has to work in this copy too: go back to an old version and let the app refresh it
-& "$base\uv\uv.exe" pip install -q --python "$base\python\python.exe" 'yt-dlp==2025.12.8'
-& "$base\python\python.exe" tests\update.py "$base\app"
+# the daily update: go back to an old version and let the app refresh it
+& "$base\uv\uv.exe" pip install -q --python $python 'yt-dlp==2025.12.8'
+& $python tests\update.py "$base\app"
 if ($LASTEXITCODE) { exit 1 }
 
+Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process
 Invoke-Item $shortcut
 foreach ($i in 1..60) {
     Start-Sleep -Milliseconds 500
