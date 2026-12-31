@@ -1,4 +1,5 @@
 """Checks an installed copy without touching YouTube: python check.py <app folder>"""
+import faulthandler
 import subprocess
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import threading
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
+faulthandler.dump_traceback_later(150, exit=True)  # if it gets stuck, say where
 APP = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(APP))
 
@@ -96,17 +98,18 @@ window.clear()
 window.folder = here
 
 # a long playlist: only some songs have a row, and every song gets its turn
-for i in range(200):
+for i in range(120):
     assert window.add(f"{i:011d}", f"Song {i}")
 window.refresh()
-assert len(window.songs) == 25 and window.more.cget("text") == "and 175 more" and not window.add(f"{199:011d}", "again")
+assert len(window.songs) == app.WAITING and window.more.cget("text") == "and 95 more" and not window.add(f"{119:011d}", "again")
 done = 0
 while waiting := [s for s in window.songs if s.state == "waiting"]:
     window.events.put(("done", waiting[0], (Path(f"{waiting[0].vid}.mp3"), False), waiting[0].cancel))
     hear()
+    window.update()
     done += 1
-    assert len(window.songs) <= 125
-assert done == 200 and not window.later and len(window.songs) == 100 and window.clear_button.cget("text") == "Clear list"
+    assert len(window.songs) <= app.ROWS
+assert done == 120 and not window.later and len(window.songs) == app.ROWS and window.clear_button.cget("text") == "Clear list"
 window.update()
 window.songs[0].event_generate("<MouseWheel>", delta=-120)
 window.update()

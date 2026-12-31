@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe"><img src="assets/download.png" height="56" alt="Download for Windows"></a><br>
-  <sub>Windows 10 or 11, 12 MB. On a Mac or Linux <a href="#mac-or-linux">it's one line</a>.</sub>
+  <sub>Windows 10 or 11, 13 MB. On a Mac or Linux <a href="#mac-or-linux">it's one line</a>.</sub>
 </p>
 
 <p align="center"><b>Free. No ads, no account, no sketchy converter sites.</b></p>
@@ -50,6 +50,12 @@ Open Terminal, paste this and press Enter:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.sh | sh
+```
+
+If it says `curl` isn't found, as on a new Ubuntu, paste this one instead:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.sh | sh
 ```
 
 Then open **Tapelift** from Spotlight (Mac) or your apps menu (Linux).

@@ -23,7 +23,7 @@ SETTINGS = Path(sys.prefix) / "tapelift.json"
 WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
 FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "DejaVu Sans"
 WORKERS = 2
-WAITING, ROWS = 25, 100  # rows in the list: more would make the window slow
+WAITING, ROWS = 25, 50  # rows in the list: more would make the window slow, most of all on a Mac
 TRIES = 30  # when the internet is away or YouTube wants a break
 
 # (light, dark), taken from an old cassette: gray shell, blue label, orange and yellow stripes
@@ -318,8 +318,9 @@ class App(ctk.CTk):
         return True
 
     def show_song(self, vid, title, folder):
-        self.empty.pack_forget()
-        self.list.configure(scrollbar_button_color=EDGE)
+        if not self.songs:
+            self.empty.pack_forget()
+            self.list.configure(scrollbar_button_color=EDGE)  # slow on a Mac, so not for every row
         song = Song(self, vid, title, folder)
         song.pack(fill="x", pady=(0, 8), padx=(0, 6))
         self.songs.append(song)

@@ -26,8 +26,6 @@ OutputBaseFilename=Tapelift-Setup
 Compression=lzma2/max
 
 [Messages]
-WizardPreparing=Getting Tapelift ready
-PreparingDesc=This can take a few minutes on slow internet.
 WizardReady=Ready when you are
 ReadyLabel1=Tapelift goes in your own user folder. It doesn't need admin rights.
 ReadyLabel2b=Press Install to start.
@@ -50,13 +48,21 @@ Filename: "{app}\venv\Scripts\pythonw.exe"; Parameters: """{app}\app\app.pyw""";
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+var
+  Busy: TOutputMarqueeProgressWizardPage;
+
 function SetEnv(Name, Value: String): Boolean; external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+procedure InitializeWizard;
+begin
+  Busy := CreateOutputMarqueeProgressPage('Getting Tapelift ready', 'This can take a few minutes on slow internet.');
+end;
 
 function Get(What, Arguments: String): Boolean;
 var
   Code: Integer;
 begin
-  WizardForm.PreparingLabel.Caption := What;
+  Busy.SetText(What, '');
   Code := -1;
   Result := Exec(ExpandConstant('{tmp}\uv.exe'), ExpandConstant(Arguments), '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
   Log(Format('%s ended with %d', [What, Code]));
@@ -67,10 +73,15 @@ begin
   ExtractTemporaryFile('uv.exe');
   ExtractTemporaryFile('requirements.txt');
   SetEnv('UV_PYTHON_INSTALL_DIR', ExpandConstant('{app}\python'));
-  { Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine. }
-  if Get('Getting Python...', 'venv -q --no-config --allow-existing --managed-python --python cpython-3.13-windows-x86_64 "{app}\venv"')
-    and Get('Getting the downloader and the MP3 maker...', 'pip install -q --no-config --no-cache -U --python "{app}\venv\Scripts\python.exe" -r "{tmp}\requirements.txt"') then
-    Result := ''
-  else
-    Result := 'Something couldn''t be downloaded. Check your internet, close Tapelift if it''s open, and open this file again.';
+  Busy.Show;
+  try
+    { Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine. }
+    if Get('Getting Python...', 'venv -q --no-config --allow-existing --managed-python --python cpython-3.13-windows-x86_64 "{app}\venv"')
+      and Get('Getting the downloader and the MP3 maker...', 'pip install -q --no-config --no-cache -U --python "{app}\venv\Scripts\python.exe" -r "{tmp}\requirements.txt"') then
+      Result := ''
+    else
+      Result := 'Something couldn''t be downloaded. Check your internet, close Tapelift if it''s open, and open this file again.';
+  finally
+    Busy.Hide;
+  end;
 end;
