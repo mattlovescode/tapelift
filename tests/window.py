@@ -632,6 +632,15 @@ def failed_in_sight():
     r = in_sight(w.rows[songs[30]])
     assert r.height() == look.tall(window.ROW), f"it's at {r}"
     assert w.says.text == "59 songs are saved, 1 didn't work."
+    if WAYLAND:  # there a menu only opens after a real click
+        return
+    w, s = opened()
+    songs, bar = put(s, song(s, 0, problem="private"), *[song(s, i, "saved") for i in range(1, 30)], song(s, 30, "working", "converting", 1.0)), w.list.verticalScrollBar()
+    wait(500), bar.setValue(20 * look.tall(window.ROW)), w.menu(songs[21]), wait(50)
+    fake.change(s, songs[-1], state="saved", step="", path=s.folder / "x.mp3"), wait(500)
+    assert menu_of(w) and bar.value() == 20 * look.tall(window.ROW), "nothing moves under an open menu"
+    menu_of(w).close(), wait(700)
+    assert in_sight(w.rows[songs[0]]).height() == look.tall(window.ROW), "but it does once that's closed"
 
 
 def long_evening():

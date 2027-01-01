@@ -482,7 +482,7 @@ class List(QScrollArea):
         self.window_, self.rows = window, []  # in the order of songs.songs
         self.moves, self.gone = {}, []  # from where to where rows are gliding, and those that go away with them
         self.follow = self.late = False  # keeps the song that's being made in sight. The window gets lower once the mouse has left the songs
-        self.missed = False  # something didn't work, but the mouse was on the songs when everything was done
+        self.missed = False  # something didn't work, but the mouse was on the songs when everything was done, or a menu was open
         self.hit = None  # the row that was pressed last, if it wasn't one of its buttons
         self.changed = False  # the work is somewhere else now
         self.hands_off = self.came = 0.0  # when the person last moved through the list, and when songs came
@@ -676,7 +676,7 @@ class List(QScrollArea):
 
     def show_failed(self):
         """Everything is done, and some didn't work: the first of them comes into sight. Not one from before, and nothing moves under somebody's hands."""
-        y, top, self.missed = self.first("failed", set(self.window_.songs.batch)), self.verticalScrollBar().value(), self.underMouse()
+        y, top, self.missed = self.first("failed", set(self.window_.songs.batch)), self.verticalScrollBar().value(), self.underMouse() or bool(QApplication.activePopupWidget())
         if y is not None and not top <= y <= top + self.height() - tall(ROW) and time.monotonic() - self.hands_off > 3 and not self.in_use():
             self.scroll_to(max(0, y - tall(ROW)), 300)
 
@@ -1283,6 +1283,7 @@ class Window(look.DropIn, QWidget):
         QScroller.scroller(self.list.viewport()).stop()  # a finger that's still on the songs: where it goes from now on, only the menu hears
         menu, mouse = look.dress_menu(Menu(self)), isinstance(at, QPoint)
         menu.dots = self.rows[song].more
+        menu.aboutToHide.connect(lambda: QTimer.singleShot(100, self.list, lambda: self.list.missed and not self.list.underMouse() and self.list.show_failed()))
         for key, words in self.songs.actions(song):
             menu.addAction(words, lambda key=key: self.songs.act(key, song))
         button = at if at and not mouse else self.rows[song].button
