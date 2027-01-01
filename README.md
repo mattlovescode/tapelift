@@ -17,7 +17,7 @@
 ## What it does
 
 <table>
-<tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist link adds up to 200 songs.</td></tr>
+<tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist brings all its songs.</td></tr>
 <tr><td><b>Knows what you copied</b></td><td>Copy a link on YouTube and switch to Tapelift. It shows the song, and one click gets it.</td></tr>
 <tr><td><b>Ready to use</b></td><td>Play a finished song with one click, or drag it into a folder, a chat or a video editor.</td></tr>
 <tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song that's already in the folder isn't downloaded again.</td></tr>
@@ -29,7 +29,7 @@
 
 ### Windows
 
-1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back, choose **Keep**.
+1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back, choose **Keep**. In Edge that's behind the three dots beside the file, and if it asks again, **Keep anyway** is behind the arrow beside **Delete**.
 2. If Windows says it protected your PC, press **More info**, then **Run anyway**. Both say that about new apps that didn't pay for a certificate.
 3. Press **Install**. It gets everything it needs by itself, about 180 MB, then Tapelift is on your desktop.
 
@@ -46,11 +46,13 @@ irm https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.ps1 
 
 ### Mac or Linux
 
-Open Terminal, paste this and press Enter:
+Open Terminal (on a Mac press Command and the space bar, type `Terminal` and press Return), paste this and press Enter:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattlovescode/tapelift/master/install.sh | sh
 ```
+
+If your Mac says **Possible malware, Paste blocked**, press **Paste Anyway**. It can say that when you don't use Terminal much and the line comes from a website. What this one does is in [install.sh](install.sh).
 
 If it says `curl` isn't found, as on a new Ubuntu, paste this one instead:
 
@@ -89,7 +91,7 @@ Your songs stay where they are.
 <details>
 <summary><b>How it works</b></summary>
 
-<br>[`app.pyw`](app.pyw) is the window, made with [Qt](https://doc.qt.io/qtforpython-6/). [`songs.py`](songs.py) keeps the list, and [`downloader.py`](downloader.py) does the downloading with [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [Deno](https://deno.com). The installers get those from where they're published, put everything in one folder and don't touch the rest of your computer. [`setup`](setup) makes the Windows download.
+<br>[`window.py`](window.py) is the window, made with [Qt](https://doc.qt.io/qtforpython-6/). [`songs.py`](songs.py) keeps the list, and [`downloader.py`](downloader.py) does the downloading with [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [Deno](https://deno.com). The installers get those from where they're published, put everything in one folder and don't touch the rest of your computer. [`setup`](setup) makes the Windows download.
 
 </details>
 

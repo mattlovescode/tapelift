@@ -22,6 +22,7 @@ VERSION = "1.1"
 HERE = Path(__file__).resolve().parent
 STAMP = Path(sys.prefix) / "last-update"  # its time says when the downloader was last updated
 NEWEST = "https://github.com/mattlovescode/tapelift/releases/latest"
+GET = "https://github.com/mattlovescode/tapelift#get-it"  # what to do on Windows, a Mac and Linux: that page only has the Windows file
 AT_ONCE = 2  # songs downloading at the same time
 STUCK = 5  # goes for a song that gets stuck while the internet is fine
 BREAKS = 30  # goes for a song while YouTube wants a break, ten minutes apart
@@ -32,6 +33,19 @@ Hold = namedtuple("Hold", "kind until")  # nothing gets downloaded for now: "off
 
 def many(n, thing="song"):
     return f"{n:,} {thing}" if n == 1 else f"{n:,} {thing}s"
+
+
+def what(songs, lists):
+    """3 songs and a playlist. For the start of a sentence."""
+    words = " and ".join([many(songs)] * bool(songs) + ["a playlist" if lists == 1 else f"{lists:,} playlists"] * bool(lists))
+    return words[:1].upper() + words[1:]
+
+
+def some(names, n):
+    """Paper Boats, Night Bus Home and 7 more: what n things are called, as far as that's known."""
+    words = [cut(name) for name in names if name][:2]
+    words += [f"{n - len(words):,} more"] * bool(words and n > len(words))
+    return " and ".join(filter(None, (", ".join(words[:-1]), *words[-1:])))
 
 
 def clock(moment):
@@ -59,7 +73,8 @@ class Offer:
     several     more than one link (`links`)        The 5 links you copied
     left        songs from last time (`left`)       9 songs didn't finish last time
 
-    title, artist and cover come a moment later for a song or a playlist, like in a Song. yes and no are the words for the buttons.
+    title, artist and cover come a moment later for a song or a playlist, like in a Song. For what's left from last time the title is what it's called.
+    yes and no are the words for the buttons.
     """
 
     def __init__(self, kind, says, code="", links=(), left=(), yes="Get MP3", no="No thanks"):
@@ -71,13 +86,17 @@ class Offer:
         """What to show under `says`. Empty while it's being looked up."""
         return self.title or ("" if self.looking else "A YouTube playlist" if self.kind == "playlist" else "A YouTube song" if self.kind == "song" else "")
 
+    @property
+    def spoken(self):
+        return " by ".join(filter(None, (self.name, self.artist)))
+
 
 class Playlist:
     """A playlist that was pasted. `songs` are the ones it brought into the list, empty while `reading`."""
 
     def __init__(self, code):
         self.code, self.name, self.cover, self.songs, self.reading = code, "", None, [], True
-        self.waits = self.bare = False  # waits for the internet. bare: there's no picture to be had
+        self.waits = self.bare = self.more = False  # waits for the internet. bare: there's no picture to be had. more: it has more songs than Tapelift takes
 
 
 class Song:
@@ -116,7 +135,7 @@ class Song:
 
     @property
     def spoken(self):
-        return self.title or "New song"
+        return " by ".join(filter(None, (self.title, self.artist))) or "New song"
 
     @property
     def busy(self):
@@ -157,6 +176,7 @@ class Songs(QObject):
         self.updating = False  # it's getting its daily update, and songs wait for that
         self.offer = None
         self.used = set()  # links that were added or turned down, so they aren't offered again
+        self.lost = []  # the links of the last paste that are no good
         self.copied = ""
         self.answer = self.result = self.shown = None
         self.going = False  # a batch is on its way
@@ -178,7 +198,7 @@ class Songs(QObject):
     # ---------- links ----------
     def paste(self, text):
         """Adds every YouTube link in the text and starts. Without one it says what's wrong and returns False."""
-        found = downloader.links(text)
+        found, self.lost = downloader.links(text), []
         if not found:
             self.say(downloader.why_not(text), bad=True, about="link")
             return False
@@ -198,37 +218,33 @@ class Songs(QObject):
                 self.read(code)
         words, bad = text.split(), ""
         if all(re.match(r"(?:https?://|www\.)\S", w, re.I) or downloader.links(w) for w in words):  # a list of links, not a text with links in it
-            lost = sum(not downloader.links(w) for w in words)
-            bad = f" {many(lost, 'link')} didn't work." if lost else ""
+            self.lost = [w for w in words if not downloader.links(w)]
+            bad = f" {many(len(self.lost), 'link')} didn't work." if self.lost else ""
         if inside and not any(p.code == inside[1] for p in self.lists):
             for song in new + again + there:
                 song.inside = inside[1]
             says = "Added just this song." if new else "Trying that song again." if again else "That song is already in the list."
-            self.say(f"{says} It's part of a playlist.{bad}", action="Get the whole playlist", do=lambda: self.read(inside[1]))
+            self.say(f"{says} It's part of a playlist.{bad}", bad=bool(bad), action="Get the whole playlist", do=lambda: self.read(inside[1]))
         elif len(codes) == 1:
             if new:
-                self.say(f"Added 1 song.{bad}" if bad else "", spoken=f"Added. {many(len(self.songs))} in the list.{bad}")
+                self.say(f"Added 1 song.{bad}" if bad else "", bad=bool(bad), spoken=f"Added. {many(len(self.songs))} in the list.{bad}")
             else:
-                self.say(("Trying that song again." if again else "That song is already in the list.") + bad)
+                self.say(("Trying that song again." if again else "That song is already in the list.") + bad, bad=bool(bad))
         elif codes:
             if new or again:
                 says = [f"Added {many(len(new))}."] * bool(new) + [f"Trying {many(len(again))} again."] * bool(again)
-                self.say(" ".join(says) + (f" {len(there):,} {'was' if len(there) == 1 else 'were'} already in the list." if there else "") + bad)
+                self.say(" ".join(says) + (f" {len(there):,} {'was' if len(there) == 1 else 'were'} already in the list." if there else "") + bad, bad=bool(bad))
             else:
-                self.say(f"Those {len(codes):,} songs are already in the list.{bad}")
+                self.say(f"Those {len(codes):,} songs are already in the list.{bad}", bad=bool(bad))
         elif bad:
-            self.say(bad.strip())
+            self.say(bad.strip(), bad=True)
         if len(codes) == 1 and not new:
             self.pointed.emit((again + there)[0])
         return True
 
     def paste_clipboard(self):
         """For the button. What's on the clipboard is never shown: it could be a password."""
-        text = system.clipboard().text()
-        if not text.strip():
-            self.say("Nothing copied yet. On YouTube, press Share, then Copy.", bad=True, about="link")
-            return False
-        return self.paste(text)
+        return self.paste(system.clipboard().text())
 
     def look_at_clipboard(self, text):
         """If the text is a new YouTube link, it gets offered. Nothing starts by itself."""
@@ -261,15 +277,19 @@ class Songs(QObject):
 
     def tell_offer(self):
         if offer := self.offer:
-            self.spoken.emit(offer.says + (f", {offer.name}" if offer.name else "") + f". Button: {offer.yes}.", False)
+            self.spoken.emit(", ".join(filter(None, (offer.says, offer.spoken))) + f". Button: {offer.yes}.", False)
 
     def take(self):
         """Yes to the offer."""
         offer = self.offer
         if offer and offer.kind == "left":
             self.propose(None)
-            self.add([Song(*song) for song in offer.left], turn=1)
-            self.say("Getting the song from last time." if len(offer.left) == 1 else f"Getting the {len(offer.left):,} songs from last time.")
+            songs, lists = [x for x in offer.left if len(x) > 2], [x for x in offer.left if len(x) == 2]
+            self.add([Song(*song) for song in songs], turn=1)
+            for code, _ in lists:
+                self.read(code)
+            if songs:
+                self.say(f"Finishing the {'song' if len(songs) == 1 else f'{len(songs):,} songs'} from last time.")
             self.look_at_clipboard(self.copied)
         elif offer:
             self.paste(offer.text)
@@ -333,7 +353,7 @@ class Songs(QObject):
             self.changed.emit(song)
         if songs:
             if len(songs) == 1:
-                self.spoken.emit(f"Cancelled, {songs[0].spoken}.", False)
+                self.spoken.emit(f"Canceled, {songs[0].spoken}.", False)
             self.count()
         return songs
 
@@ -347,13 +367,13 @@ class Songs(QObject):
             self.count()
 
         def undo():
-            self.say("")
+            self.say("", spoken=f"Trying {many(len(stopped))} again." if stopped else "")
             self.again(*[s for s in stopped if s.state == "cancelled"])
             for playlist in lists:
                 self.read(playlist.code)
 
         if stopped or lists:
-            self.say(f"Cancelled {many(len(stopped)) if stopped else 'the playlist'}.", action="Undo", do=undo)
+            self.say(f"Canceled {many(len(stopped)) if stopped else 'the playlist'}.", action="Undo", do=undo)
 
     def again(self, *songs):
         """Another go for these: they're next."""
@@ -407,7 +427,7 @@ class Songs(QObject):
                     self.lists.append(playlist)
                 playlist.songs = [s for s in self.songs if s.playlist is playlist]
                 self.grouped.emit(playlist)
-        self.say("")
+        self.say("", spoken="Back in the list.")
         self.count()
 
     def drop(self, playlist):
@@ -432,6 +452,11 @@ class Songs(QObject):
         so_far = n["saved"] + n["failed"] + sum(s.fraction * 0.95 for s in songs if s.state == "working")
         return Totals(n["waiting"], n["working"], n["saved"], n["failed"], n["cancelled"], busy, so_far / size if busy else None, size, n["saved"] + n["failed"])
 
+    @property
+    def busy(self):
+        """Something is still on its way: songs, or a playlist that's being read."""
+        return any(p.reading for p in self.lists) or any(s.busy for s in self.songs)
+
     # ---------- one song ----------
     def says(self, song):
         """The second line of a song's row."""
@@ -440,8 +465,8 @@ class Songs(QObject):
         if song.state == "working":
             return "Slow internet, still going" if song.slow else {"downloading": f"Downloading, {int(song.fraction * 100)}%", "converting": "Making the MP3", "again": "Trying again"}.get(song.step, "Starting")
         if song.state == "saved":
-            return "Not in the folder any more" if song.lost else "Already in your folder" if song.had else "Saved"
-        return song.note if song.state == "failed" else "Cancelled"
+            return "Not in the folder anymore" if song.lost else "Already in your folder" if song.had else "Saved"
+        return song.note if song.state == "failed" else "Canceled"
 
     def actions(self, song):
         """What can be done with this song, as (key, words), the most useful first: that one belongs in its row, the rest in the right-click menu."""
@@ -451,7 +476,7 @@ class Songs(QObject):
         if song.busy:
             return [("cancel", "Cancel"), *web]
         if song.state == "saved" and not song.lost:
-            return [("play", "Play"), ("show", system.SHOW), ("copy", "Copy file"), *web, ("remove", "Remove from list")]
+            return [("play", "Play"), ("show", system.SHOW), ("copy", "Copy MP3"), *web, ("remove", "Remove from list")]
         if song.state == "failed":
             web.append(("details", "Copy details"))
             if song.problem in downloader.HOPELESS:
@@ -529,14 +554,14 @@ class Songs(QObject):
         if self.updating and (now.busy or reading):
             return Note("Updating the downloader first. This can take a minute.", about="update")
         if reading:
-            return Note(f"Reading {cut(reading[0].name)}" if reading[0].name else "Reading the playlist", about="reading")
+            return Note(f'Reading "{cut(reading[0].name)}"' if reading[0].name else "Reading the playlist", about="reading")
         if now.busy and now.size > 1:
             return Note(f"{now.done:,} of {now.size:,} done" + (f", {now.failed:,} didn't work" if now.failed else ""), about="count")
         return self.result or not now.busy and self.new_version() or Note(about="count")
 
     def new_version(self):
         if parts(self.newest) > parts(VERSION):
-            return Note(f"Tapelift {self.newest} is out.", False, "Get it", lambda: system.browse(NEWEST), "new")
+            return Note(f"Tapelift {self.newest} is out.", False, "Get it", lambda: system.browse(GET), "new")
 
     def result_of(self, t):
         """What to say when everything is finished."""
@@ -551,8 +576,11 @@ class Songs(QObject):
             return None
         if not t.saved:
             return Note("Neither song worked." if t.size == 2 else f"None of the {t.size:,} songs worked.", True, *(again if can else ("", None)), "end")
+        more = " For the rest of the playlist, paste their links." if any(s.playlist and s.playlist.more for s in songs) else ""
         if t.failed:
-            return Note(f"{many(t.saved)} {'is' if t.saved == 1 else 'are'} saved, {t.failed:,} didn't work.", True, *again, "end")
+            return Note(f"{many(t.saved)} {'is' if t.saved == 1 else 'are'} saved, {t.failed:,} didn't work.{more}", True, *again, "end")
+        if more:
+            return Note(f"{many(t.saved)} are {where}.{more}", False, "Open folder", show, "end")
         had = sum(s.had for s in songs)
         return Note(f"{'Both' if t.saved == 2 else f'All {t.saved:,}'} songs are {where}." + (f" {had:,} {'was' if had == 1 else 'were'} there already." if 0 < had < t.saved else ""), False, "Open folder", show, "end")
 
@@ -629,11 +657,11 @@ class Songs(QObject):
         return self.settings and self.settings.with_name("unfinished.json")
 
     def keep_unfinished(self):
-        """So a restart, or a PC that turned itself off, doesn't lose a long list."""
+        """So a restart, or a PC that turned itself off, doesn't lose a long list. A song is five things in there, and a playlist that wasn't read yet two."""
         file = self.unfinished_file()
         if not file:
             return
-        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [list(s) for s in (self.offer.left if self.offer else ())]
+        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [[p.code, p.name] for p in self.lists if p.reading] + [list(s) for s in (self.offer.left if self.offer else ())]
         left = list({(s[0], s[1]): s for s in left}.values())  # no doubles
         try:
             write(file, left) if left else file.unlink(missing_ok=True)
@@ -642,11 +670,13 @@ class Songs(QObject):
 
     def offer_unfinished(self):
         try:
-            left = [(str(vid), str(folder), str(title), str(artist), seconds) for vid, folder, title, artist, seconds in json.loads(self.unfinished_file().read_text("utf-8"))]
-        except (OSError, ValueError, TypeError, AttributeError):
+            left = [(str(x[0]), str(x[1])) if len(x) == 2 else (*map(str, x[:4]), x[4]) for x in json.loads(self.unfinished_file().read_text("utf-8"))]
+        except (OSError, ValueError, TypeError, AttributeError, LookupError):
             return
         if left:
-            self.offer = Offer("left", f"{many(len(left))} didn't finish last time", left=left, yes="Finish them" if len(left) > 1 else "Finish it", no="Forget them" if len(left) > 1 else "Forget it")
+            lists = [x for x in left if len(x) == 2]
+            self.offer = Offer("left", f"{what(len(left) - len(lists), len(lists))} didn't finish last time", left=left, yes="Finish them" if len(left) > 1 else "Finish it", no="Forget them" if len(left) > 1 else "Forget it")
+            self.offer.title = some([x[2] for x in left if len(x) > 2] + [x[1] for x in lists], len(left))
             mine = self.offer
             QTimer.singleShot(0, lambda: QTimer.singleShot(2000, lambda: self.offer is mine and self.tell_offer()))  # two seconds after the window is up: before that nobody knows there's a screen reader
 
@@ -691,8 +721,8 @@ class Songs(QObject):
 
     def count(self):
         """After anything that changes how many are busy."""
-        busy = any(s.busy for s in self.songs)
-        if self.hold and not busy and not any(p.reading for p in self.lists):
+        busy = self.busy
+        if self.hold and not busy:
             self.hold = None
             self.pause.stop()
         self.push()
@@ -700,7 +730,7 @@ class Songs(QObject):
             self.watch.start() if self.running else self.watch.stop()
         self.save.start()
         system.stay_awake(busy)
-        if self.going and not busy and not any(p.reading for p in self.lists):
+        if self.going and not busy:
             self.going, now = False, self.totals(self.batch)
             self.result = self.result_of(now)
             if now.size:  # not when everything was cancelled
@@ -907,17 +937,17 @@ class Songs(QObject):
             self.say(str(value), bad=True, action="Try again", do=lambda: self.read(playlist.code))
             return self.count()
         name, songs, skipped, more = value
-        playlist.name, playlist.reading = name, False
+        playlist.name, playlist.reading, playlist.more = name, False, more
         new, again, there = self.add([Song(vid, self.folder, title, artist, seconds, playlist) for vid, title, artist, seconds in songs], turn=1)
         playlist.songs = new
         self.grouped.emit(playlist) if new else self.drop(playlist)
-        fresh, name = len(new) + len(again), cut(name)
+        fresh, name = len(new) + len(again), f'"{cut(name)}"'
         if not fresh:
             which = f"The first {len(songs):,} songs" if more else f"All {len(songs):,} songs" if len(songs) > 2 else "Both songs"
             text = f"{which} from {name} are already in the list." if len(songs) > 1 else f"The song from {name} is already in the list."
             text += " For the rest, paste their links." if more else ""
         elif more:
-            text = f"Added {many(fresh)}. Only the first {downloader.PLAYLIST_MAX} fit. For the rest, paste their links."
+            text = f"Added {many(fresh)}. Tapelift takes the first {downloader.PLAYLIST_MAX:,} of a playlist. For the rest, paste their links."
         else:
             text = f"Added {many(fresh)} from {name}."
             if there:

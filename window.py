@@ -75,7 +75,7 @@ class Line(look.LinkBox):
     def tell(self, offer):
         """What's offered on it, or nothing."""
         self.offer = offer
-        self.setAccessibleDescription(f"{offer.says}{': ' + offer.name if offer.name else ''}. Press Enter: {offer.yes}." if offer else "A song or a whole playlist")
+        self.setAccessibleDescription(f"{offer.says}{': ' + offer.spoken if offer.spoken else ''}. Press Enter: {offer.yes}." if offer else "A song or a whole playlist. On YouTube, press Share, then Copy.")
         if not offer:
             self.setToolTip("")
         self.update()
@@ -635,8 +635,9 @@ class Question(QWidget):
         self.update()
 
     def text(self):
-        n = self.window_.songs.totals().busy
-        return f"{engine.many(n)} {'is' if n == 1 else 'are'}n't saved yet. Next time you can finish {'it' if n == 1 else 'them'}."
+        songs = self.window_.songs
+        n, lists = songs.totals().busy, sum(p.reading for p in songs.lists)
+        return f"{engine.what(n, lists)} {'is' if n + lists == 1 else 'are'}n't saved yet. Next time you can finish {'it' if n + lists == 1 else 'them'}."
 
     def answer_stay(self):
         if self.isVisible():
@@ -742,7 +743,7 @@ class Window(look.DropIn, QWidget):
         self.refresh()
 
     def closeEvent(self, e):
-        if self.songs.totals().busy and not self.question.sure:
+        if self.songs.busy and not self.question.sure:
             e.ignore()
             if self.isMinimized():  # closed from the taskbar: nobody would see the question
                 self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized), self.activateWindow()
@@ -870,13 +871,13 @@ class Window(look.DropIn, QWidget):
 
     # ---------- links ----------
     def paste(self, text):
-        """Pasted, typed or dropped. A link that doesn't work stays on the line, selected, until a better one comes."""
+        """Pasted, typed or dropped. A link that doesn't work stays on the line, selected, until a better one comes. So do those of a list that don't."""
         self.question.answer_stay()
-        self.wrong = not self.songs.paste(text)
+        good = self.songs.paste(text)
+        self.wrong = not good or bool(self.songs.lost)
+        self.box.setText(" ".join(self.songs.lost) if good else text)
         if self.wrong:
-            self.box.setText(text), self.box.selectAll(), self.box.setFocus()
-        else:
-            self.box.setText("")
+            self.box.selectAll(), self.box.setFocus()
 
     dropped = paste
 
@@ -915,7 +916,8 @@ class Window(look.DropIn, QWidget):
         self.write()
 
     def look_at_clipboard(self):
-        self.songs.look_at_clipboard(system.clipboard().text())
+        if system.may_look():
+            self.songs.look_at_clipboard(system.clipboard().text())
 
     def hover(self, on):
         """A link is held over the window: the cassette turns blue."""
@@ -977,13 +979,12 @@ class Window(look.DropIn, QWidget):
     def refresh(self, *_):
         """How many are done, or the folder, or a playlist is different."""
         songs = self.songs
-        everything, now, reading = songs.totals(), songs.totals(songs.batch), any(p.reading for p in songs.lists)
-        busy = bool(everything.busy or reading)
+        now, busy, reading = songs.totals(songs.batch), songs.busy, any(p.reading for p in songs.lists)
         size = len(songs.batch) if self.stopping else now.size
         part = now.fraction if now.busy else now.saved / size if size and not reading else 0.0  # in the end, what's on the tape is what's saved
         self.tape.tell(part, f"{now.done:,} of {now.size:,}" if now.busy and now.size > 1 else "", busy and not songs.hold)
         self.list.light.run(any(song.state == "working" and song.step != "downloading" for song in songs.batch))
-        words = "Cancel all" if reading or everything.busy and len(songs.songs) > 1 else "Clear list" if songs.songs and not busy else ""  # one song has its own Cancel
+        words = "Cancel all" if reading or busy and len(songs.songs) > 1 else "Clear list" if songs.songs and not busy else ""  # one song has its own Cancel
         if words != self.all.text() or str(songs.folder) != self.folder.toolTip():
             self.folder.tell(songs.folder_name, str(songs.folder))
             self.turn(self.all, words, words)
@@ -993,7 +994,7 @@ class Window(look.DropIn, QWidget):
         if self.taskbar:
             self.taskbar.show(now.fraction, bool(songs.hold))
         if self.question.isVisible():
-            self.question.tell() if everything.busy else self.question.answer_stay()
+            self.question.tell() if busy else self.question.answer_stay()
         self.write()
 
     def turn(self, button, meaning, words):
@@ -1008,7 +1009,7 @@ class Window(look.DropIn, QWidget):
         songs, offer = self.songs, self.box.offer
         now, note = songs.totals(songs.batch), songs.answer or songs.line()
         if offer and note.about in ("reading", "count", "end", "new"):  # that can wait
-            note = engine.Note(offer.says if offer.vid else "", about="offer")
+            note = engine.Note(offer.says if offer.vid else offer.name, about="offer")
         text, sign, strong, more, tint = note.text, "bad" * note.bad, False, "", "faded"
         failed = f"{now.failed:,} didn't work." if now.failed and now.busy else ""
         if note.about == "count":
@@ -1021,10 +1022,11 @@ class Window(look.DropIn, QWidget):
         elif note.about == "end" and text:
             sign, strong, more = "bad" if note.bad else "good", True, self.mixtape("saved", "failed")
         if not text and not note.about == "offer":
-            text = "A song or a whole playlist" if songs.songs or songs.lists else "On YouTube, press Share, then Copy. Then press Paste here."
+            text = "A song or a whole playlist" if songs.songs or songs.lists else f"On YouTube, press Share, then Copy. Then {'come back' if system.may_look() else 'press Paste'} here."
         self.note = note
         words = note.action if note.do != songs.open_folder else ""  # that button is there already
         self.turn(self.action, (note.text, words) if words else None, words)
+        self.action.setAccessibleDescription(text if words else "")
         self.says.tell(text, sign, strong, more, tint)
         self.place_says()
 
@@ -1149,8 +1151,7 @@ def menu_bar(window):
         return m
 
     def look_at_list():
-        now = songs.totals()
-        actions["Cancel all"].setEnabled(now.busy > 0), actions["Clear list"].setEnabled(bool(songs.songs) and not now.busy)
+        actions["Cancel all"].setEnabled(songs.busy), actions["Clear list"].setEnabled(bool(songs.songs) and not songs.busy)
 
     menu("File", ("Open folder", songs.open_folder, "Ctrl+O"), ("Change folder...", window.ask_folder, ""), None, ("Cancel all", window.cancel_all, "Ctrl+."), ("Clear list", songs.clear, ""), None, ("Close", window.close, key.Close),
          ("About Tapelift", lambda: songs.say(f"Tapelift {engine.VERSION}. Free, made by mattlovescode."), "", QAction.MenuRole.AboutRole)).aboutToShow.connect(look_at_list)

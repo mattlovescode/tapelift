@@ -153,6 +153,10 @@ def links():
     assert w.says.text == "The link you copied", "and not that it's saved already: " + w.says.text
     press(w, K.Key_Escape)
     assert not s.offer and w.says.text.startswith("All 5 songs")
+    w.paste(f"{link(10)} https://youtu.be/abc {link(11)} https://vimeo.com/1")
+    assert len(s.songs) == 7 and w.box.selectedText() == "https://youtu.be/abc https://vimeo.com/1" and w.says.text == "Added 2 songs. 2 links didn't work." and w.says.sign == "bad", "the ones that are no good stay on the line"
+    press(w, K.Key_Escape)
+    assert not w.box.text() and not w.says.sign
 
 
 def last_time():
@@ -196,7 +200,7 @@ def cancelling():
     put(s, song(s, 3, "saved"), *[song(s, i, "working", "downloading", .5) for i in (4, 5)], song(s, 6)), wait(600)
     assert w.tape.number == "1 of 4" and .4 < w.tape.seen < .6, w.tape.seen
     w.all.click(), wait(600)
-    assert w.says.text == "Cancelled 3 songs." and not w.tape.number, w.says.text
+    assert w.says.text == "Canceled 3 songs." and not w.tape.number, w.says.text
     assert abs(w.tape.seen - 1 / 4) < .01, f"the tape goes back to what's saved: {w.tape.seen}"
     w.action.click(), wait(600)  # the other button listens again after half a second
     assert s.totals().busy == 3 and w.tape.number == "1 of 4", "Undo"
@@ -214,9 +218,9 @@ def keyboard():
     trail = [here()]
     for key in K.Key_Down, K.Key_Down, K.Key_End, K.Key_Home, K.Key_Up:
         press(w, key), trail.append(here())
-    assert trail == ["Cancel, Paper Boats", "Cancel, Night Bus Home", "Play, Sugar in the Gas Tank", "Play, Cold Pizza, Warm Heart", "Cancel, Paper Boats", "YouTube link"], trail
+    assert trail == ["Cancel, Paper Boats by Lena Fox", "Cancel, Night Bus Home by The Ordinary Days", "Play, Sugar in the Gas Tank by Rosie and the Rockets", "Play, Cold Pizza, Warm Heart by Saturday Club", "Cancel, Paper Boats by Lena Fox", "YouTube link"], trail
     press(w, K.Key_Down), press(w, K.Key_Tab)
-    assert here() == "More, Paper Boats", "the dots come after the button"
+    assert here() == "More, Paper Boats by Lena Fox", "the dots come after the button"
     press(w, K.Key_Tab)
     assert here() == "YouTube link", "and that was all of the songs: " + here()
     w.box.setFocus(), press(w, K.Key_Down), press(w, K.Key_Return), wait(100)
@@ -224,7 +228,7 @@ def keyboard():
     press(w, K.Key_Return, times=2), wait(50)
     assert b.state == "waiting", "pressing it again doesn't hit the next song"
     press(w, K.Key_Right)
-    assert here() == "More, Paper Boats"
+    assert here() == "More, Paper Boats by Lena Fox"
     press(w, K.Key_Return), wait(50)
     assert menu_of(w), "the dots open the menu"
     menu_of(w).close(), press(w, K.Key_Left)
@@ -336,6 +340,15 @@ def closing():
     assert w.height() == w.height_for(6) > look.tall(window.OPEN), "as high as its songs"
     w.close(), wait(100), w.question.stop.click(), wait(100)
     assert not w.isVisible()
+    w, s = opened()
+    p = fake.make_list(s, reading=True)
+    w.close(), wait(100)
+    assert w.isVisible() and w.question.text() == "A playlist isn't saved yet. Next time you can finish it.", w.question.text()
+    put(s, song(s, 1), song(s, 2))
+    assert w.question.text() == "2 songs and a playlist aren't saved yet. Next time you can finish them.", w.question.text()
+    s.cancel_all(), wait(50)
+    assert w.question.isHidden(), "nothing to lose any more"
+    w.close()
     w, s = opened(settings=settings)
     assert abs(w.width() - 700) < 4 and w.height() == look.tall(window.OPEN), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
     put(s, song(s, 1, "saved")), wait(400)

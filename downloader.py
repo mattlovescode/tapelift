@@ -28,7 +28,7 @@ ALBUM = re.compile(r"music\.youtube\.com/browse/(MPREb_[\w-]+)", re.I | re.A)  #
 IN_PLAYLIST = re.compile(r"[?&]list=(?!RD(?!CLAK)|(?:WL|LL|LM)(?![\w-]))([\w-]+)")  # a song opened from a real playlist, not from a mix
 LINK = re.compile(f"{VIDEO_ID.pattern}|{PLAYLIST_ID.pattern}|{ALBUM.pattern}", re.I | re.A)
 WHOLE_LINK = re.compile(r"(?:https?://)?(?<![\w.-])[\w.-]*(?:youtu\.be|youtube\.com|youtube-nocookie\.com|youtubekids\.com)(?![\w.-])\S*", re.I)
-PLAYLIST_MAX = 200
+PLAYLIST_MAX = 5000  # as many as YouTube lets people put in one. "All videos" of a channel can be more
 saving = threading.Lock()  # two songs with the same name can finish at the same time
 
 
@@ -64,14 +64,14 @@ TEXTS = {
     "private": "This video is private. Look for another version.",
     "age": "This video is age restricted. Look for another version.",
     "members": "Only for channel members. Look for another version.",
-    "country": "This video is blocked in your country. Try another version.",
+    "country": "Blocked in your country. Look for another version.",
     "soon": "This video isn't out yet. Try again when it is.",
     "live": "This is a live stream. Try again when it's over.",
     "locked": "This video is copy protected. Look for another version.",
     "premium": "Only for YouTube Premium members. Look for another version.",
     "paid": "You have to buy this video. Look for another version.",
     "account": "Needs a YouTube account. Look for another version.",
-    "changed": "YouTube changed something. Close Tapelift and open it again tomorrow.",
+    "changed": "YouTube changed something. Close and reopen Tapelift, or try tomorrow.",
     "stuck": "This video keeps getting stuck. Try again later.",
     "unmade": "The MP3 didn't get made. Try again.",
     "gone": "This video isn't available. Look for another version.",
@@ -132,7 +132,7 @@ def links(text):
 def why_not(text):
     """What's wrong with a text that has no link to a song or a playlist in it."""
     if not text.strip():
-        return "Paste a YouTube link first."
+        return "No link copied yet. On YouTube, press Share, then Copy."
     link = WHOLE_LINK.search(text) or WHOLE_LINK.search(urllib.parse.unquote(text))
     if not link:
         if re.search(r"https?://|www\.|\w\.(?:com|net|org|tv|fm|link)/", text, re.I):

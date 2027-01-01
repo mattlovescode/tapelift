@@ -112,7 +112,7 @@ s.act("play", s.songs[0]), s.act("show", s.songs[1])
 assert opened == [s.songs[0].path, s.songs[1].path]
 s.songs[0].path.unlink()
 s.act("play", s.songs[0])
-assert len(opened) == 2 and s.songs[0].lost and s.says(s.songs[0]) == "Not in the folder any more" and s.actions(s.songs[0])[0] == ("again", "Get it again") and len(calls) == 3, "never downloads again by itself"
+assert len(opened) == 2 and s.songs[0].lost and s.says(s.songs[0]) == "Not in the folder anymore" and s.actions(s.songs[0])[0] == ("again", "Get it again") and len(calls) == 3, "never downloads again by itself"
 s.act("again", s.songs[0])
 until(lambda: len(s.ends) == 2)
 assert states(s) == ["saved"] * 3 and not s.songs[0].lost
@@ -133,7 +133,7 @@ s.again(s.songs[0])
 s.hear("saved", s.songs[0], (tmp / "x.mp3", False), old)
 assert s.songs[0].state == "waiting", "what an earlier go still says doesn't count"
 s.cancel_all()
-assert states(s) == ["cancelled"] * 6 and s.log[-1].text == "Cancelled 6 songs." and not s.running and s.title() == "Tapelift" and not s.ends
+assert states(s) == ["cancelled"] * 6 and s.log[-1].text == "Canceled 6 songs." and not s.running and s.title() == "Tapelift" and not s.ends
 undo = s.log[-1].do
 undo()
 assert s.totals().busy == 6 and len(s.running) == 2
@@ -156,12 +156,12 @@ s = make()
 s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
 assert s.lists and s.lists[0].reading and s.shown.about == "reading"
 until(lambda: len(s.songs) == 12)
-assert s.lists[0].songs == s.songs and s.lists[0].name == "Road trip" and s.log[-1].text == "Added 12 songs from Road trip. 3 others are private or deleted."
+assert s.lists[0].songs == s.songs and s.lists[0].name == "Road trip" and s.log[-1].text == 'Added 12 songs from "Road trip". 3 others are private or deleted.'
 s.paste(link(50))
 assert s.songs[0].vid == v(50) and s.next() is s.songs[0], "a song pasted by hand goes before the ones from a playlist"
 s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
 until(lambda: "already" in s.log[-1].text)
-assert s.log[-1].text == "All 12 songs from Road trip are already in the list." and len(s.lists) == 1
+assert s.log[-1].text == 'All 12 songs from "Road trip" are already in the list.' and len(s.lists) == 1
 s.cancel_all(s.lists[0].songs)
 assert s.songs[0].busy and s.totals(s.lists[0].songs).cancelled == 12
 s.clear()
@@ -292,7 +292,7 @@ s.look_at_clipboard(f"look at {link(4)} and {link(5)}, so good")
 assert not s.offer
 s.look_at_clipboard("x" * 300 + link(4))
 assert not s.offer
-assert not s.paste_clipboard() and s.log[-1].text.startswith("Nothing copied yet")
+assert not s.paste_clipboard() and s.log[-1].text.startswith("No link copied yet")
 board.value = link(6)
 assert s.paste_clipboard() and s.songs[0].vid == v(6)
 s.act("link", s.songs[0])
@@ -371,7 +371,7 @@ assert not any(n.text for n in s.log) and s.line().text == ""
 s.hear("newest", None, "10.2", None)
 assert s.log[-1].text == "Tapelift 10.2 is out." and s.log[-1].about == "new"
 s.log[-1].do()
-assert opened == [engine.NEWEST]
+assert opened == [engine.GET]
 s.paste(link(77))
 assert s.shown.text == "", "it only shows while nothing is going on"
 go(77)
@@ -381,7 +381,7 @@ s.leave()
 assert make(settings).line().text == "Tapelift 10.2 is out."
 
 # ---------- words ----------
-for text, says in (("", "Paste a YouTube link first."), ("https://open.spotify.com/track/1", "That link isn't from YouTube."), ("https://www.youtube.com/@someone", "That's not a song or a playlist."),
+for text, says in (("", "No link copied yet."), ("https://open.spotify.com/track/1", "That link isn't from YouTube."), ("https://www.youtube.com/@someone", "That's not a song or a playlist."),
                    ("https://www.youtube.com", "That's not a song or a playlist."), ("https://youtu.be/abc", "Part of that link is missing."), ("https://www.youtube.com/playlist?list=WL", "Only you can see that playlist."),
                    ("https://music.youtube.com/playlist?list=LM", "Only you can see that playlist."), ("https://www.youtube.com/playlist?list=RDMM", "Only you can see that playlist."), ("https://www.google.com/url?q=https%3A%2F%2Fopen.spotify.com%2Ftrack", "That link isn't from YouTube.")):
     assert not downloader.links(text) and downloader.why_not(text).startswith(says), (text, downloader.why_not(text))
@@ -399,7 +399,7 @@ s = make()
 s.paste(" ".join(map(link, (1, 2, 3)))), s.cancel_all()
 first = s.shown
 s.again(*s.songs), s.cancel_all()
-assert s.shown is not first and s.shown.text == first.text == "Cancelled 3 songs."
+assert s.shown is not first and s.shown.text == first.text == "Canceled 3 songs."
 s.shown.do()
 assert s.totals().busy == 3 and s.shown.text == "0 of 3 done", "after Undo the line says how it goes"
 s.cancel_all()
@@ -410,7 +410,7 @@ s.ready, told = False, []
 s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
 s.counted.connect(lambda: told.append(1))
 s.cancel_all()
-assert not s.lists and told and s.shown.text == "Cancelled the playlist." and s.shown.action == "Undo"
+assert not s.lists and told and s.shown.text == "Canceled the playlist." and s.shown.action == "Undo"
 s.ready = True
 s.shown.do()
 until(lambda: len(s.songs) == 12)
@@ -485,6 +485,32 @@ again.leave()
 assert len(json.loads((settings.parent / "unfinished.json").read_text("utf-8"))) == 2, "no doubles"
 again.turn_down(), again.cancel_all(), again.leave()
 
+# so is a playlist that wasn't read yet, alone or with songs
+for links, says, yes, called in ((link(1) + " https://www.youtube.com/playlist?list=PLxxxx1", "1 song and a playlist", "Finish them", "Name 01 and Name x1"), ("https://www.youtube.com/playlist?list=PLxxxx1", "A playlist", "Finish it", "Name x1")):
+    s = make(settings)
+    s.ready = False
+    s.paste(links)
+    until(lambda: s.lists[0].name and all(x.title for x in s.songs))
+    assert s.busy
+    s.leave()
+    s = make(settings)
+    assert (s.offer.says, s.offer.yes, s.offer.name) == (f"{says} didn't finish last time", yes, called), (s.offer.says, s.offer.name)
+    s.take()
+    until(lambda: len(s.songs) == 12 + ("song0" in links))
+    s.cancel_all(), s.leave()
+assert engine.some(["A", "B", "C"], 9) == "A, B and 7 more" and engine.some(["A", ""], 2) == "A and 1 more" and engine.some(["", ""], 2) == ""
+
+# a playlist with more songs than Tapelift takes: it says so at the start and in the end
+s = make()
+downloader.playlist = lambda code: ("All videos", [(v(n), f"List {n}", "A", 100) for n in (1, 2)], 0, True)
+go(1, 2)
+s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
+until(lambda: s.ends)
+assert "Added 2 songs. Tapelift takes the first 5,000 of a playlist. For the rest, paste their links." in [n.text for n in s.log]
+s.forget_answer()
+assert s.shown.text == f"2 songs are in {engine.cut(tmp.name)}. For the rest of the playlist, paste their links.", s.shown.text
+downloader.playlist = real
+
 # several links with a bad one among them, the same link twice, links that hide in another one
 s = make()
 for text, says in ((f"{link(1)} https://open.spotify.com/track/1", "Added 1 song. 1 link didn't work."), (f"{link(2)} {link(3)} https://youtu.be/abc www.x.com/y", "Added 2 songs. 2 links didn't work."),
@@ -492,6 +518,7 @@ for text, says in ((f"{link(1)} https://open.spotify.com/track/1", "Added 1 song
                    (f"{link(1)} {link(1)}", "That song is already in the list.")):
     s.paste(text)
     assert s.shown.text in (says, s.line().text) and (not says or s.shown.text == says), (text, s.shown.text)
+    assert s.shown.bad == bool(s.lost) == ("didn't work" in says), (text, s.lost)
 assert s.songs[0].vid == v(8)
 s.cancel_all()
 s.paste(" ".join(map(link, (1, 2, 20))))
@@ -535,7 +562,7 @@ assert s.shown.text == "Removed from the list. The MP3 stays in the folder."
 s = make()
 s.look_at_clipboard(link(1))
 until(lambda: s.heard)
-assert s.heard[-1][0] == "The link you copied, Name 01. Button: Get MP3."
+assert s.heard[-1][0] == "The link you copied, Name 01 by Artist. Button: Get MP3."
 s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
 assert ("Reading the playlist.", False) in s.heard
 s.cancel_all()
