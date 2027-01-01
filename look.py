@@ -443,6 +443,8 @@ class LinkBox(QLineEdit):
             pass  # held down a moment too long
         elif e.matches(QKeySequence.StandardKey.Paste):
             self.pasted(system.clipboard().text())
+        elif e.key() == Qt.Key.Key_Down and not e.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+            e.ignore()  # the window goes into the songs with it. On a Mac, Qt would go to the end of the line
         else:
             super().keyPressEvent(e)
 

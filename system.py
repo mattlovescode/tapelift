@@ -89,7 +89,7 @@ def show(path):
     if WINDOWS:
         subprocess.Popen(f'explorer /select,"{path}"') if path.is_file() else os.startfile(path)
     elif MAC:
-        subprocess.Popen(["open", "-R", str(path)] if path.is_file() else ["open", str(path)])
+        subprocess.Popen(["/usr/bin/open", *["-R"] * path.is_file(), str(path)])
     else:
         threading.Thread(target=show_on_linux, args=(path,), daemon=True).start()  # a file manager can take its time
 

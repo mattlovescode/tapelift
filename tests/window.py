@@ -18,7 +18,7 @@ import songs as engine
 import system
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QScroller
+from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller
 
 qt = look.make_app()
 import window
@@ -93,6 +93,10 @@ def button(w, start):
     return next(b for b in buttons(w) if name(b).startswith(start))
 
 
+def menu_of(w):
+    return next((m for m in w.findChildren(QMenu) if m.isVisible()), None)
+
+
 def few(s):
     """One of each kind."""
     return put(s, song(s, 0, "working", "downloading", .3), song(s, 1), song(s, 2, "saved"), song(s, 3, "saved"), song(s, 4, problem="refused"), song(s, 5, "saved"))
@@ -113,7 +117,10 @@ def links():
     assert w.box.text() == "x" and not w.says.sign, "and so does typing another one"
     w.paste("https://vimeo.com/1"), board.setText(link(4)), press(w, K.Key_V, CTRL)
     assert len(s.songs) == 2 and not w.box.text(), "the next one goes over it"
-    press(w, K.Key_Tab, times=2), board.setText(link(5)), press(w, K.Key_V, CTRL)
+    press(w, K.Key_Tab, times=2), board.setText(link(5))
+    if system.MAC:  # there it's the menu bar that hears this key, and only when it's a real one
+        next(a for m in w.bar.actions() for a in m.menu().actions() if a.text() == "Paste").trigger()
+    press(w, K.Key_V, CTRL)
     assert len(s.songs) == 3, "pasting works wherever the keyboard is"
     w.box.setFocus(), QTest.keyClicks(w.box, link(6))
     assert w.go.text() == "Get MP3"
@@ -212,15 +219,15 @@ def keyboard():
     press(w, K.Key_Right)
     assert here() == "More, Paper Boats"
     press(w, K.Key_Return), wait(50)
-    assert QApplication.activePopupWidget(), "the dots open the menu"
-    QApplication.activePopupWidget().close(), press(w, K.Key_Left)
+    assert menu_of(w), "the dots open the menu"
+    menu_of(w).close(), press(w, K.Key_Left)
     assert "again, Paper Boats" in here(), here()
     w.focus(c), press(w, K.Key_Delete), wait(300)
     assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here(), here()
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
     assert [what for what, _ in fake.OPENED] == ["copy", "play"], fake.OPENED
     press(w, K.Key_F10, Qt.KeyboardModifier.ShiftModifier), wait(100)
-    menu = QApplication.activePopupWidget()
+    menu = menu_of(w)
     assert menu and [x.text() for x in menu.actions()][:2] == ["Play", system.SHOW]
     menu.close(), wait(50)
     w.focus(e)
@@ -272,7 +279,7 @@ def mouse():
     QTest.mouseDClick(row, LEFT, pos=QPoint(200, 20))
     assert fake.OPENED == [("play", s.songs[3].path)], "a double click on a song plays it"
     QTest.mouseClick(row.more, LEFT), wait(50)
-    menu = QApplication.activePopupWidget()
+    menu = menu_of(w)
     assert menu and len(menu.actions()) > 4, "the dots open the menu"
     menu.close()
 
@@ -312,7 +319,7 @@ def closing():
     press(w, K.Key_Escape), wait(200)
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
     w.resize(700, w.height()), wait(500)
-    assert w.height() > 500, "as high as its songs"
+    assert w.height() == w.height_for(6) > look.tall(window.OPEN), "as high as its songs"
     w.close(), wait(100), w.question.stop.click(), wait(100)
     assert not w.isVisible()
     w, s = opened(settings=settings)
@@ -391,18 +398,19 @@ def day_and_night():
 
     def picture(before, after):
         qt.styleHints().setColorScheme(before)
+        known.append(qt.styleHints().colorScheme() == before)
         w, s = opened()
         few(s), wait(300)
         qt.styleHints().setColorScheme(after), wait(300)
         return w.grab().toImage()
-    day, night = Qt.ColorScheme.Light, Qt.ColorScheme.Dark
+    day, night, known = Qt.ColorScheme.Light, Qt.ColorScheme.Dark, []
     changed, fresh, light = picture(day, night), picture(night, night), picture(night, day)
     look.CALM[0] = calm
     fresh.save(f"night-{qt.platformName()}.png")
     spots = [(x, y) for x in range(0, fresh.width(), 5) for y in range(0, fresh.height(), 5)]
     different = sum(changed.pixel(*p) != fresh.pixel(*p) for p in spots)
     assert different < len(spots) / 500, f"{different} of {len(spots)}"
-    assert sum(light.pixel(*p) != fresh.pixel(*p) for p in spots) > len(spots) / 2
+    assert not all(known) or sum(light.pixel(*p) != fresh.pixel(*p) for p in spots) > len(spots) / 2  # a bare X server has no day and night
     qt.styleHints().unsetColorScheme()
 
 
@@ -417,9 +425,12 @@ def no_old_pixels():
         wait(1100)
         ratio = w.devicePixelRatioF()
         w.box.setFocus(), wait(30), w.go.setFocus(), wait(30)  # no blinking cursor
-        now, fresh = w.backingStore().paintDevice().copy(0, 0, round(w.width() * ratio), round(w.height() * ratio)), w.grab().toImage()
+        now = w.backingStore().paintDevice().copy(0, 0, round(w.width() * ratio), round(w.height() * ratio)) if system.WINDOWS else w.screen().grabWindow(w.winId()).toImage()
+        fresh = w.grab().toImage()
         spots = [(x, y) for x in range(0, now.width(), 2) for y in range(0, now.height(), 2)]
-        old = [p for p in spots if now.pixel(*p) != fresh.pixel(*p)]
+        old = [p for p in spots if (now.pixel(*p) ^ fresh.pixel(*p)) & 0xffffff]
+        if len(old) >= 20:
+            now.save("old-pixels-1.png"), fresh.save("old-pixels-2.png")
         assert len(old) < 20, f"{len(old)} old pixels after {after}, for example at {old[0]}"
     same("the start")
     fake.change(s, a, fraction=.8), same("some progress")
@@ -465,7 +476,7 @@ def anything(seconds=12):
 
     def key():
         press(w, r.choice([K.Key_Tab, K.Key_Backtab, K.Key_Down, K.Key_Up, K.Key_Right, K.Key_End, K.Key_Home, K.Key_PageDown, K.Key_Delete, K.Key_Return, K.Key_Escape]))
-        if menu := QApplication.activePopupWidget():
+        if menu := menu_of(w):
             menu.close()
     things = {
         "paste": (6, paste), "several": (3, lambda: paste(r.randint(2, 5))), "playlist": (2, lambda: paste(what="https://www.youtube.com/playlist?list=PLabcdef{:04d}")),
@@ -484,7 +495,7 @@ def anything(seconds=12):
             wait(r.choice((0, 0, 10, 40, 90, 200)))
         until(lambda: not list_.moving and not w.soon.isActive())
         qt.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # what's left of the songs that went
-        rows, has = list_.rows, QApplication.focusWidget()
+        rows, has = list_.rows, w.focusWidget()
         right = {
             "the rows are the songs": [row.song for row in rows] == s.songs and set(w.rows) == set(s.songs),
             "nothing is left of the others": len(list_.body.findChildren(Row)) == len(rows),

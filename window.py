@@ -569,7 +569,7 @@ class List(QScrollArea):
 
     def keep_up(self):
         """A long list goes along with the work, until the person scrolls or points at it."""
-        if self.follow and not self.moving and not self.underMouse() and not self.isAncestorOf(QApplication.focusWidget()):
+        if self.follow and not self.moving and not self.underMouse() and not self.isAncestorOf(self.window_.focusWidget()):
             y = self.at_work(self.height())
             y is None or self.scroll_to(y, 300)
 
@@ -621,7 +621,7 @@ class Question(QWidget):
         self.hide()
 
     def ask(self):
-        self.before = self.before or QApplication.focusWidget()
+        self.before = self.before or self.window_.focusWidget()
         self.place(), self.tell(), self.show(), self.raise_()
         self.stay.setFocus(BY_KEY)
 
@@ -930,7 +930,7 @@ class Window(look.DropIn, QWidget):
 
     def copy(self):
         """Copy in a Mac's menu bar: the song that has the keyboard, or what's selected on the line."""
-        song = getattr(QApplication.focusWidget(), "song", None)
+        song = getattr(self.focusWidget(), "song", None)
         self.songs.act("copy", song) if song and song.state == "saved" else self.box.copy()
 
     # ---------- what the list tells ----------
@@ -1075,7 +1075,7 @@ class Window(look.DropIn, QWidget):
 
     def focusNextPrevChild(self, on):
         """Tab goes from top to bottom, as it looks. All the songs are one stop, and the dots behind it: the song that had the keyboard last."""
-        now, row = QApplication.focusWidget(), self.rows.get(self.last) or next(iter(self.list.rows), None)
+        now, row = self.focusWidget(), self.rows.get(self.last) or next(iter(self.list.rows), None)
         stops = [x for x in (self.box, self.go, self.action, self.no, self.open, self.change_folder, self.all, *((row.button, row.more) if row else ())) if x.isVisible()]
         at = stops.index(now) if now in stops else -1
         stop = stops[(at + (1 if on else -1)) % len(stops)]

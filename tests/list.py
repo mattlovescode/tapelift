@@ -49,6 +49,8 @@ def download(vid, folder, tell, cancelled, log=None):
     while not gate.wait(.01):
         if cancelled():
             raise downloader.Cancelled
+    if cancelled():  # from the part before this one: it doesn't take the answer away
+        raise downloader.Cancelled
     how = answers.get(vid)
     if isinstance(how, list):
         how = how.pop(0) if how else None
