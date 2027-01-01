@@ -17,6 +17,7 @@ import look
 import songs as engine
 import system
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller
 
@@ -93,9 +94,14 @@ def button(w, start):
     return next(b for b in buttons(w) if name(b).startswith(start))
 
 
+WAYLAND = qt.platformName() == "wayland"
+if WAYLAND:  # it only opens a menu after a real click or key. Here it's made, but not shown
+    QMenu.popup = lambda *_: None
+
+
 def menu_of(w):
-    """The menu that's open. Wayland only opens one after a real click or key."""
-    return next((m for m in w.findChildren(QMenu) if m.isVisible() or qt.platformName() == "wayland"), None)
+    """The menu that's open."""
+    return next((m for m in w.findChildren(QMenu) if m.isVisible() or WAYLAND), None)
 
 
 def few(s):
@@ -120,7 +126,7 @@ def links():
     assert len(s.songs) == 2 and not w.box.text(), "the next one goes over it"
     press(w, K.Key_Tab, times=2), board.setText(link(5))
     if system.MAC or not w.isActiveWindow():  # a Mac's menu bar only hears real keys, and a window that isn't in front none at all
-        next(a for a in (w.actions() or [a for m in w.bar.actions() for a in m.menu().actions()]) if a.text() == "Paste").trigger()
+        next(a for a in w.actions() or w.bar.findChildren(QAction) if a.text() == "Paste").trigger()
     press(w, K.Key_V, CTRL)
     assert len(s.songs) == 3, "pasting works wherever the keyboard is"
     w.box.setFocus(), QTest.keyClicks(w.box, link(6))
@@ -315,8 +321,9 @@ def closing():
     few(s), wait(300)
     w.close(), wait(200)
     assert w.isVisible() and has_keyboard(w) is w.question.stay
-    press(w, K.Key_Tab, times=5)
-    assert has_keyboard(w) in (w.question.stay, w.question.stop)
+    for key in K.Key_Tab, K.Key_Tab, K.Key_Tab, K.Key_Down, K.Key_Right, K.Key_End, K.Key_Delete:
+        press(w, key)
+        assert has_keyboard(w) in (w.question.stay, w.question.stop), f"{key} went to what's behind the question"
     press(w, K.Key_Escape), wait(200)
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
     w.resize(700, w.height()), wait(500)
@@ -363,6 +370,18 @@ def heights():
     assert w.height() == 470
     w.resize(w.minimumSize()), wait(300)
     assert w.list.height() >= row and in_sight(w.list.rows[0]).height() == row, "one whole song fits in the smallest window"
+
+
+def full_screen():
+    """As big as the screen, it stays like that when songs come in. Back at its own size, it's as high as they need."""
+    w, s = opened()
+    w.showMaximized(), wait(800)
+    if (big := w.size()).width() < 800:
+        return  # a bare X server can't do this
+    put(s, *[song(s, i, "saved") for i in range(4)]), wait(600)
+    assert w.isMaximized() and w.size() == big and [row.y() for row in w.list.rows] == [i * look.tall(window.ROW) for i in range(4)]
+    w.showNormal(), wait(800)
+    assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) == look.tall(window.OPEN + 4 * window.ROW) + window.END, w.size()
 
 
 def failed_in_sight():
@@ -492,8 +511,8 @@ def anything(seconds=12):
         "scroll": (2, lambda: (bar.setValue(r.randint(0, bar.maximum())), list_.touched())), "close": (1, lambda: s.totals().busy and w.close()),
         "cancel": (2, lambda: s.songs and s.cancel(r.choice(s.songs))), "remove": (2, lambda: s.songs and s.remove(r.choice(s.songs))),
         "cancel all": (1, s.cancel_all), "clear": (2, s.clear), "undo": (2, lambda: s.answer and s.answer.action == "Undo" and w.act()),
-        "mouse over the songs": (2, lambda: mouse(True)), "mouse away": (1, lambda: mouse(False)), "full screen": (1, w.showMaximized), "back": (2, w.showNormal),
-        "sized": (1, lambda: w.resize(r.choice((520, 700, 1000)), r.choice((260, 300, 420, 700)))), "sized back": (3, lambda: list_.moving or w.resize(600, w.ours)),
+        "mouse over the songs": (2, lambda: mouse(True)), "mouse away": (1, lambda: mouse(False)), "full screen": (1, w.showMaximized), "back": (2, lambda: (w.showNormal(), wait(100 * WAYLAND))),
+        "sized": (1, lambda: w.isMaximized() or w.resize(r.choice((520, 700, 1000)), r.choice((260, 300, 420, 700)))), "sized back": (3, lambda: list_.moving or w.isMaximized() or w.resize(600, w.ours)),
         "dark or light": (1, lambda: qt.styleHints().setColorScheme(r.choice((Qt.ColorScheme.Dark, Qt.ColorScheme.Light)))),
     }
     while time.monotonic() < end:
@@ -520,7 +539,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, heights, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, heights, full_screen, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:

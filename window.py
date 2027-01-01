@@ -670,10 +670,11 @@ class Question(QWidget):
             look.card(p, self, QRectF(r.x(), round(r.bottom() - free / 2) - 8 + 8 * i, r.width(), 8 * (3 - i)), 0, color)
 
     def keyPressEvent(self, e):
+        """No key gets to what's behind the question."""
         if e.key() == Qt.Key.Key_Escape:
             self.answer_stay()
-        else:
-            super().keyPressEvent(e)
+        elif e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self.focusNextPrevChild(True)
 
     def focusNextPrevChild(self, _):
         (self.stop if self.stay.hasFocus() else self.stay).setFocus(BY_KEY)

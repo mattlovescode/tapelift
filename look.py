@@ -492,7 +492,7 @@ class Button(Press):
         if meaning != self.meaning:
             if self.meaning and meaning:
                 self.deaf_until = time.monotonic() + 0.5
-                QTimer.singleShot(510, self.update)
+                QTimer.singleShot(560, self.update)  # these may be 5 % early, and then it would stay pale
             self.meaning = meaning
         if text != self.text():
             self.setText(text)
