@@ -52,6 +52,8 @@ for said, key in {"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\u2019re 
 log = d.Log()
 log.warnings = ["[youtube] a: some token is missing", "[youtube] a: Unable to download webpage: HTTP Error 429: Too Many Requests (caused by <HTTPError 429: Too Many Requests>)"]
 assert d.the_cause("ERROR: [youtube] a: Failed to extract any player response", log).key == "break" and d.the_cause("ERROR: [youtube] a: Private video", log).key == "private"
+log.warnings = ["[youtube] a: Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired (_ssl.c:1032) (caused by CertificateVerifyError('certificate has expired'))"]
+assert d.the_cause("ERROR: [youtube] a: Failed to extract any player response", log).key == "clock"
 log.warnings = ["[youtube] a: No supported JavaScript runtime could be found"]
 assert d.the_cause("ERROR: [youtube] a: Requested format is not available", log).key == "part" and d.the_cause("ERROR: [youtube] a: Requested format is not available", d.Log()).key == "changed"
 

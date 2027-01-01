@@ -969,7 +969,7 @@ s.choose(elsewhere), go(3), s.act("again", s.songs[2])
 until(lambda: len(s.ends) == 2)
 assert s.songs[2].path.parent == elsewhere
 
-# one is put on a phone while the others come in: the end still says something
+# one is put on a phone while the others come in: the end still says something. And no number, because there can be more that went
 s = make()
 go(1)
 s.paste(" ".join(map(link, (1, 2, 3, 4))))
@@ -977,7 +977,7 @@ until(lambda: s.songs[0].state == "saved")
 s.songs[0].path.unlink(), s.act("play", s.songs[0])
 go(2, 3, 4)
 until(lambda: s.ends)
-assert s.shown.text == f"3 songs are still {here}." and s.shown.action == "Open folder" and s.heard[-1] == (f"3 songs are still {here}. Button: Open folder.", False), s.heard[-1]
+assert s.shown.text == f"Not all of these songs are {here} anymore." and s.shown.action == "Open folder" and s.heard[-1] == (f"Not all of these songs are {here} anymore. Button: Open folder.", False), s.heard[-1]
 # then the others go too: that's one sentence and not three. And when they're back, they're back
 s.heard.clear()
 for x in s.songs[1:]:
@@ -988,13 +988,13 @@ for x in s.songs[1:]:
     x.path.with_suffix(".away").rename(x.path)
 s.heard.clear(), s.seen()
 until(lambda: s.shown.text)
-assert s.shown.text == f"3 songs are still {here}." and [x.lost for x in s.songs] == [True, False, False, False] and not s.heard, s.heard
+assert s.shown.text == f"Not all of these songs are {here} anymore." and [x.lost for x in s.songs] == [True, False, False, False] and not s.heard, s.heard
 s = make()  # also when there's one that can't be had at all
 answers[v(5)] = "private"
 go(1, 2, 5), s.paste(" ".join(map(link, (1, 2, 5))))
 until(lambda: s.ends)
 s.songs[0].path.unlink(), s.act("play", s.songs[0])
-assert s.shown.text == f"1 song is still {here}. 1 didn't work." and s.shown.bad and s.shown.action == "Open folder", s.shown.text
+assert s.shown.text == f"Not all of these songs are {here} anymore. 1 didn't work." and s.shown.bad and s.shown.action == "Open folder", s.shown.text
 
 # cancelled at the very last moment, and saved all the same: then it counts. And when one isn't there any more, it never says that all of them are
 s = make()
@@ -1007,9 +1007,9 @@ assert s.ends and s.shown.text == f"2 songs are {here}."
 s.hear("saved", s.songs[2], (tmp / "late.mp3", False), s.songs[2].cancel)
 assert s.shown.text == f"All 3 songs are {here}." and len(s.ends) == 1
 (tmp / "late.mp3").rename(tmp / "gone.mp3"), s.act("play", s.songs[2])
-assert s.songs[2].lost and s.shown.text == f"2 songs are still {here}."
+assert s.songs[2].lost and s.shown.text == f"Not all of these songs are {here} anymore."
 s.remove(s.songs[0]), s.forget_answer()
-assert s.shown.text == f"1 song is still {here}."
+assert s.shown.text == f"Not all of these songs are {here} anymore."
 (tmp / "gone.mp3").rename(tmp / "late.mp3"), s.is_lost(s.songs[1])
 assert s.shown.text == f"Both songs are {here}."
 

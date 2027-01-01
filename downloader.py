@@ -272,7 +272,7 @@ def the_cause(error, log):
     problem = what_happened(error)
     if problem.key in ("changed", "odd"):
         for cause in map(what_happened, (w for w in log.warnings if "caused by" in w)):
-            if cause.key in ("break", "offline", "blocked", "refused"):
+            if cause.key in ("break", "offline", "blocked", "clock", "refused"):
                 return cause
         if any("No supported JavaScript runtime" in w for w in log.warnings):  # Deno is gone, or isn't allowed to run
             return DownloadError("part", problem.raw)

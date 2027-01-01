@@ -57,7 +57,7 @@ def clock(moment):
 class Note:
     """One line for the person: the text, if it's bad news, and maybe one thing they can do about it.
 
-    about: "answer" (to what they just did), "link" (why what they pasted is no good), "inside" (the song is from a playlist), "folder" (it isn't there), "hold", "update", "reading", "count", "end" or "new" (a new Tapelift), for a window that shows some of these elsewhere.
+    about: "answer" (to what they just did), "link" (why what they pasted is no good), "inside" (the song is from a playlist), "folder" (it isn't there), "hold", "update", "reading", "count", "end", "moved" (some of them are somewhere else by now) or "new" (a new Tapelift), for a window that shows some of these elsewhere.
     """
 
     def __init__(self, text="", bad=False, action="", do=None, about="answer"):
@@ -631,9 +631,10 @@ class Songs(QObject):
         show = self.open_folder if len(places) != 1 or self.folder in places else lambda: self.open_folder(*places)  # where these songs are, also when the folder is another one by now
         now, before = self.failed()  # the ones that can have another go
 
-        if any(s.lost for s in songs) and not now and not before:  # "All 5 songs are in Music." isn't true any more
-            here = sum(s.state == "saved" and not s.lost for s in songs)
-            return Note(f"{many(here)} {'is' if here == 1 else 'are'} still {where}." + f" {t.failed:,} didn't work." * bool(t.failed), bool(t.failed), "Open folder", show, "end") if here else None
+        if any(s.lost for s in songs) and not now and not before:  # "All 5 songs are in Music." isn't true any more. And not how many still are: nobody has looked at all of them
+            if all(s.lost for s in songs if s.state == "saved"):
+                return None
+            return Note(f"Not all of these songs are {where if len(places) == 1 else 'in their folders'} anymore." + f" {t.failed:,} didn't work." * bool(t.failed), bool(t.failed), "Open folder", show, "moved")
 
         def again(songs, failed=0):
             return (f"Try {len(songs):,} again" if len(songs) < failed else "Try those again" if len(songs) > 1 else "Try it again"), lambda: self.try_again(songs)

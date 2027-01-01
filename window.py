@@ -1173,7 +1173,7 @@ class Window(look.DropIn, QWidget):
         songs, offer = self.songs, self.box.offer
         now, note = songs.totals(songs.batch), songs.answer or songs.line()
         own = note.bad or note.action and note.do != songs.open_folder  # bad news, or a button of its own: that stays, and stays where it is
-        if offer and (note.about == "new" or note.about in ("reading", "count", "end") and offer.vid and not own):  # that can wait
+        if offer and (note.about == "new" or note.about in ("reading", "count", "end", "moved") and offer.vid and not own):  # that can wait
             note = engine.Note(about="offer")
         text, sign, strong, more, tint = note.text, "bad" * note.bad, False, "", "faded"
         failed = f"{now.failed:,} didn't work." if now.failed and now.busy else ""
