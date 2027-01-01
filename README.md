@@ -9,8 +9,10 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/window-dark.png">
-    <img src=".github/window-light.png" width="620" alt="The Tapelift window with a list of songs">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)" srcset=".github/still-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset=".github/still-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/window-dark.webp">
+    <img src=".github/window-light.webp" width="656" alt="Tapelift's window is a cassette. A link is pasted, the songs come in under it, and the tape winds from one reel to the other.">
   </picture>
 </p>
 
