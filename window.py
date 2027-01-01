@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMenu, QMenuBar, QScrollArea, QScroller, QToolTip, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMenu, QMenuBar, QScrollArea, QScroller, QWidget
 
 import look
 import songs as engine
@@ -83,7 +83,8 @@ class Line(look.LinkBox):
     def paintEvent(self, e):
         super().paintEvent(e)
         p, r, over = brush(self), QRectF(self.rect()).adjusted(self.FRONT, 0, 0, -4), self.window_.over
-        look.card(p, self, QRectF(self.FRONT, self.height() - 2, r.width(), 2), 0, C["ring" if self.hasFocus() or over else "edge"])
+        here = self.hasFocus() or over  # thicker too, and not only another color: with an offer on it there's no cursor
+        look.card(p, self, QRectF(self.FRONT, self.height() - 1 - 2 * here, r.width(), 1 + 2 * here), 0, C["ring" if here else "edge"])
         if over or self.offer:
             p.fillRect(QRectF(0, 0, self.width(), r.height()), C["paper"])  # no cursor now
         if self.offer and not over:
@@ -190,6 +191,21 @@ class Tape(QWidget):
         g, r = self.glass(), self.height() / 2
         return QPointF(g.left() + r, g.center().y()), QPointF(g.right() - r, g.center().y())
 
+    def spot(self, view, end, k):
+        """Where the middle of the number is, how big it is, and the room it needs: the line at the tape's end leaves that free."""
+        side, pixels, room = self.side.now, 15 if k > 0.7 * look.BIGGER else 13, QPainterPath()
+        while pixels > 11 and wide_of(self.number, pixels, 700) + 6 > view.width():  # a thousand songs in a low window: it would run into the wheel
+            pixels -= 1
+        half = min(wide_of(self.number, pixels, 700) + 6, view.width()) / 2
+        x = ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part
+        if 2 * half > max(end - view.left(), view.right() - end):  # or of both
+            x = view.center().x()
+        x = max(view.left() + half, min(view.right() - half, x))  # also while it changes sides
+        if self.number:
+            high = pixels * look.BIGGER
+            room.addRect(QRectF(x - half + 2, view.center().y() - high / 2, 2 * half - 4, high))
+        return x, pixels, room
+
     def paintEvent(self, _):
         p, w, h = brush(self), self.width(), self.height()
         k, stripe = h / 80, round(h / 20) * 4
@@ -203,13 +219,14 @@ class Tape(QWidget):
         shape.addRoundedRect(view, 4 * k, 4 * k)
         p.fillPath(shape, C["no tape"])
         far = 34 * k + view.width() * (0.07 + 0.95 * self.seen)  # a bit of it is there from the start, and in the end it's all there
-        end, pixels = left.x() + far, 15 if k > 0.7 * look.BIGGER else 13
-        half = wide_of(self.number, pixels, 700) / 2 + 3
-        tight = bool(self.number) and 2 * half > max(end - view.left(), view.right() - end)  # the number has no room beside the tape's end: it stands on it
-        p.save(), p.setClipPath(shape)
-        p.setPen(QPen(C["progress"], 3 * k) if self.loop.wanted and not tight else Qt.PenStyle.NoPen), p.setBrush(C["tape"])
-        p.drawEllipse(left, far, far)
+        x, pixels, room = self.spot(view, left.x() + far, k)
+        p.save(), p.setClipPath(shape), p.setPen(Qt.PenStyle.NoPen), p.setBrush(C["tape"]), p.drawEllipse(left, far, far)
+        if self.loop.wanted or 0 < self.seen < 1:  # where it ends, also while it stands still
+            p.setClipPath(shape - room), p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(C["progress" if self.loop.wanted else "case text"], 3 * k)), p.drawEllipse(left, far, far)
         p.restore()
+        if C["tape"] == C["no tape"]:  # the contrast themes have one color for both: so the window gets an edge
+            p.strokePath(shape, QPen(C["hub"], 2 * k))
         for at, turned in (left, self.turned[0]), (right, self.turned[1]):
             p.save(), p.translate(at), p.rotate(turned), p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(C["hub"]), p.drawEllipse(QPointF(), 23 * k, 23 * k)
@@ -219,9 +236,6 @@ class Tape(QWidget):
                 p.drawRect(QRectF(-2.2 * k, -15 * k, 4.4 * k, 6 * k)), p.rotate(60)
             p.restore()
         if self.number:
-            side = self.side.now
-            x = view.center().x() if tight else ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part, or of both
-            x = max(view.left() + half, min(view.right() - half, x))  # also while it changes sides
             p.setFont(look.font(pixels, 700, digits=True)), p.setPen(C["hub"])
             p.drawText(QRectF(round(x) - w, view.y(), 2 * w, view.height()), Qt.AlignmentFlag.AlignCenter, self.number)
 
@@ -309,7 +323,11 @@ class Row(QWidget):
     def shine(self):
         """Lights up for a moment: it's done, or it's the one that was there already."""
         self.fade = self.fade or look.Slide(self, self.set_glow, ms=900)
-        self.fade.jump(1.0), self.fade.to(0.0)
+        self.fade.jump(1.0)
+        if look.CALM[0]:  # without the motion, but not without the light
+            self.set_glow(0.5), QTimer.singleShot(1500, self, lambda: self.fade.to(0.0))
+        else:
+            self.fade.to(0.0)
 
     def set_glow(self, value):
         self.glow = value
@@ -372,7 +390,7 @@ class Row(QWidget):
             if list_.rows[-1:] != [self]:
                 look.card(p, self, r.adjusted(tall(COVER) + 12, 3, 0, 0), 0, C["rule"])
             return
-        look.card(p, self, r, 2, look.shade(C["edge"], 0.25))
+        look.card(p, self, r, 2, look.shade(C["edge"], 0.35))  # see-through, so it's there on every ground
         look.card(p, self, QRectF(r.x(), r.y(), r.width() * (self.slide.now if self.slide else song.fraction), r.height()), 2, C["progress"])
         if song.step != "downloading" and not look.CALM[0]:  # nothing to measure right now: a light goes over the line
             long = r.width() / 5
@@ -407,8 +425,8 @@ class Bar(look.Bar):
         top, page = self.bar.value(), self.bar.pageStep()
         for i, row in enumerate(rows):
             if row.song.state in ("working", "failed") and not top < (i + 0.5) * high < top + page:
-                y = 4 + (self.height() - 8) * (i + 0.5) * high / max(1, page + self.bar.maximum())
-                look.card(p, self, QRectF(self.width() - 12, y - 2, 8, 4), 0, C["progress" if row.song.state == "working" else "bad"])
+                y, bad = 4 + (self.height() - 8) * (i + 0.5) * high / max(1, page + self.bar.maximum()), row.song.state == "failed"
+                look.card(p, self, QRectF(self.width() - 12, y - 2 - 2 * bad, 8, 4 + 4 * bad), 4 * bad, C["bad" if bad else "progress"])  # a dot or a dash: not everybody can tell red from orange
 
     def mousePressEvent(self, e):
         super().mousePressEvent(e)
@@ -665,7 +683,7 @@ class Question(QWidget):
     def paintEvent(self, _):
         p, window, r = brush(self), self.window_, QRectF(self.paper)
         p.setOpacity(0.72), p.fillRect(self.rect(), C["case"]), p.setOpacity(1)
-        look.card(p, self, r, 8, C["paper"])
+        look.card(p, self, r, 8, C["paper"], C["edge"] if C["paper"] == C["case"] else None, 2)  # the contrast themes have one color for both
         inside, words = r.adjusted(window.pad, 12, -window.pad, 0), "Stop and close Tapelift?"
         p.setFont(look.font(look.fitting(words, 28, inside.width()), wide=True)), p.setPen(C["ink"])
         p.drawText(QRectF(inside.x(), inside.y(), inside.width(), tall(40)), Qt.AlignmentFlag.AlignVCenter, words)
@@ -762,7 +780,6 @@ class Window(look.DropIn, QWidget):
     def color_bar(self):
         """The title bar has the color of what's right under it."""
         look.title_bar(self, *(C[name] for name in (("shell", "ink") if self.left else ("case", "case text"))))
-        QToolTip.setPalette(QApplication.palette())  # Qt gives them colors of the system, yellow on Windows, and again each time those change
 
     # ---------- how high it is ----------
     def is_ours(self):

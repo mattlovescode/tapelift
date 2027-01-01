@@ -11,9 +11,9 @@ import time
 from pathlib import Path
 
 import PySide6
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QTextLayout, QTextOption
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QToolTip, QWidget
 
 import system
 
@@ -27,7 +27,8 @@ paper        #ffffff    #1c1f2b    its label, and the card with the songs
 over         #f1f3f7    #252939    a song with the mouse on it
 held         #e8ebf0    #2b3042    the song that has the keyboard
 rule         #cfd5df    #323748    lines nobody has to see
-edge         #71829f    #666f91    edges people do have to see: an outlined button, the scroll bar (3 to 1)
+edge         #71829f    #7680a3    edges people do have to see, on every ground: an outlined button, the scroll bar (3 to 1)
+off          #71829f    #666f91    words in a menu that can't be used now
 ink          #14161f    #f2f4f8    text
 faded        #565e70    #a0a8ba    less important text (4.5 to 1)
 blue         #2447f5    #3f5efb    the one main button, with `on blue` text
@@ -35,7 +36,7 @@ blue over    #1636d6    #3150ea    the same with the mouse over it
 on blue      #ffffff    #ffffff
 link         #2447f5    #8fa2ff    words you can press
 ring         #2447f5    #a9b8ff    the ring around what has the keyboard
-track        #e8ebf0    #323748    what you can press, with the mouse over it, and the way a song still has to go
+track        #e8ebf0    #323748    words you can press, with the mouse over them
 progress     #f54100    #ff5a1f    the way it has gone
 good         #0a7347    #5fd6a0    words for what went well
 bad          #c2261b    #ff9b8f    words for what didn't
@@ -57,7 +58,7 @@ def follow_colors(app, changed=lambda: None):
     last = [False]
 
     def more_contrast():
-        return not sys.platform.startswith("linux") and system.wishes()[2]
+        return MORE[0] if sys.platform.startswith("linux") else system.wishes()[2]
 
     def theirs(number):  # not from QPalette(): that one has our own colors by now, and its Highlight is never the theme's
         c = ctypes.windll.user32.GetSysColor(number)
@@ -67,7 +68,7 @@ def follow_colors(app, changed=lambda: None):
         palette, dark, last[0] = QPalette(), app.styleHints().colorScheme() == Qt.ColorScheme.Dark, more_contrast()
         C.update({name: QColor(both[dark]) for name, both in TABLE.items()})
         if last[0] and system.WINDOWS:
-            for names, number in (("shell,paper,over,held,track,case,case over,tape,no tape", 5), ("ink,faded,rule,edge,good,bad,case text,hub", 8), ("link,case link", 26), ("blue,blue over,ring,case ring,progress", 13), ("on blue", 14)):
+            for names, number in (("shell,paper,over,held,track,case,case over,tape,no tape", 5), ("ink,faded,rule,edge,good,bad,case text,hub", 8), ("link,case link", 26), ("blue,blue over,ring,case ring,progress", 13), ("on blue", 14), ("off", 17)):
                 C.update({name: theirs(number) for name in names.split(",")})
         elif last[0]:
             C.update(edge=C["faded"], faded=C["ink"], **{"rule": C["edge"], "case text": C["hub"]})
@@ -76,6 +77,7 @@ def follow_colors(app, changed=lambda: None):
                            (QPalette.ColorRole.Highlight, "blue"), (QPalette.ColorRole.HighlightedText, "on blue"), (QPalette.ColorRole.Link, "link"), (QPalette.ColorRole.Mid, "edge")):
             palette.setColor(role, C[name])
         app.setPalette(palette)
+        QTimer.singleShot(0, lambda: QToolTip.setPalette(palette))  # they have one of their own, yellow on Windows, and Qt sets that again right after this
         changed()
 
     def look_again(state):  # from one contrast theme to another Qt doesn't tell
@@ -85,6 +87,7 @@ def follow_colors(app, changed=lambda: None):
     app.styleHints().colorSchemeChanged.connect(swap)
     app.applicationStateChanged.connect(look_again)
     swap()
+    return swap
 
 
 def title_bar(window, ground, words):
@@ -315,7 +318,7 @@ def warning(p, x, y, color, ground):
 
 
 # ---------- movement ----------
-CALM = [False]  # the person asked their computer for less motion
+CALM, MORE = [False], [False]  # the person asked their computer for less motion, and for more contrast
 
 
 class Slide(QVariantAnimation):
@@ -407,7 +410,7 @@ class Press(QAbstractButton):
 
     @property
     def ring(self):
-        return self.keys and self.hasFocus()
+        return self.hasFocus() and (self.keys or C["held"] == C["paper"])  # in the contrast themes a clicked song has no ground of its own
 
     def focusInEvent(self, e):
         self.keys = e.reason() in KEYS or self.keys and e.reason() in BACK
@@ -477,7 +480,7 @@ def dress_menu(menu):
     menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     menu.setStyleSheet("QMenu { background: %s; border: 1px solid %s; padding: 4px } QMenu::item { color: %s; padding: 8px 28px 8px 16px; border-radius: 4px } "
                        "QMenu::item:selected { background: %s; color: %s } QMenu::item:disabled { background: transparent; color: %s } QMenu::separator { height: 1px; margin: 4px 0; background: %s }"
-                       % tuple(C[name].name() for name in ("paper", "edge", "ink", "blue", "on blue", "edge", "rule")))
+                       % tuple(C[name].name() for name in ("paper", "edge", "ink", "blue", "on blue", "off", "rule")))
     return menu
 
 
@@ -532,8 +535,8 @@ class Button(Press):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         inner = r if self.kind == "words" else r.adjusted(4, 4, -4, -4)
         round_ = {"blue": 8, "line": 8, "words": 6}.get(self.kind, inner.height() / 2)
-        if self.ring:
-            card(p, self, r, round_ + (0 if self.kind == "words" else 4), None, C[self.on + "ring"], 2)
+        if self.ring or over and C["track"] == C["paper"]:  # the contrast themes have one color for every ground: there the mouse gets a ring too
+            card(p, self, r, round_ + (0 if self.kind == "words" else 4), None, C[self.on + "ring" if self.ring else "ink"], 2)
         color = C["on blue" if self.on and getattr(self.window(), "over", False) else self.on + "link"]
         if self.kind == "blue":
             card(p, self, inner, round_, C["blue over" if over else "blue"])
@@ -543,9 +546,9 @@ class Button(Press):
                 card(p, self, inner, round_, C[self.on + "over"] if self.on else C["track"])
         else:
             quiet = self.quiet and not over and not self.hasFocus()
-            card(p, self, inner, round_, shade(C["edge"], 0.17) if over else None, None if quiet or self.meaning == "more" else C["edge"])
             if self.kind == "line" or self.meaning in ("cancel", "remove", "more"):
                 color = C["ink" if over or self.kind == "line" else "faded"]
+            card(p, self, inner, round_, shade(C["edge"], 0.17) if over else None, None if quiet or self.meaning == "more" else color if over else C["edge"], 1 + over)
         if self.deaf:
             p.setOpacity(0.4)
         text = self.text()
@@ -639,6 +642,10 @@ def drag_song(widget, songs, song, picture=None):
 
 
 # ---------- the app itself ----------
+class Ear(QObject):
+    heard = Signal()  # how another thread reaches the window's thread
+
+
 def make_app():
     """Name and icon on every system, the same look everywhere, our letters and colors."""
     if system.WINDOWS:
@@ -667,8 +674,14 @@ def dress(app):
     load_fonts()
     app.setFont(font(13))
 
+    ear = Ear(app)
+    ear.heard.connect(follow_colors(app), Qt.ConnectionType.QueuedConnection)
+
     def listen():
-        CALM[0] = system.wishes()[0]
+        CALM[0], _, more = system.wishes()
+        if more != MORE[0]:
+            MORE[0] = more
+            ear.heard.emit()
 
     def ask(state=Qt.ApplicationState.ApplicationActive):  # again each time the app comes to the front
         if state == Qt.ApplicationState.ApplicationActive:
@@ -676,7 +689,6 @@ def dress(app):
 
     app.applicationStateChanged.connect(ask)
     ask()
-    follow_colors(app)
     gc.collect(), gc.freeze(), gc.disable()  # Python may only clean up in the window's thread: a download thread could take a piece of the window along (PYSIDE-3536)
     timer = QTimer(app, interval=10000, timeout=gc.collect)
     timer.start()
