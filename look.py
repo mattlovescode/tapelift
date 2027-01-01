@@ -110,8 +110,12 @@ def load_fonts():
     global BIGGER
     for file in sorted((ASSETS / "fonts").glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(file))
-    wide = QApplication.primaryScreen().availableSize().width() - 16
-    BIGGER = max(1.0, min(system.wishes()[1], wide / 470)) if system.WINDOWS else 1.0  # on a narrow screen only as far as everything still fits: 470 is what it needs at 100 %
+    BIGGER = max(1.0, min(system.wishes()[1], biggest())) if system.WINDOWS else 1.0
+
+
+def biggest():
+    """How big the text can get on this screen until something doesn't fit any more: at 100 % everything needs 470 pixels."""
+    return (QApplication.primaryScreen().availableSize().width() - 16) / 470
 
 
 def font(pixels, weight=500, wide=False, digits=False):

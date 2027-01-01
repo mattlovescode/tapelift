@@ -402,7 +402,8 @@ def closing():
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
     w.change_folder.setFocus(Qt.FocusReason.TabFocusReason), w.close(), press(w, K.Key_Escape)
     assert w.focusWidget() is w.change_folder and w.change_folder.keys, "the keyboard is back where it was, and it shows"
-    w.resize(700, w.height()), wait(500)
+    wide = min(700, w.screen().availableGeometry().width() - 16)
+    w.resize(wide, w.height()), wait(500)
     assert w.height() == w.height_for(6) > window.cassette(), "as high as its songs"
     w.close(), wait(100), w.question.stop.click(), wait(100)
     assert not w.isVisible()
@@ -416,10 +417,10 @@ def closing():
     assert w.question.isHidden(), "nothing to lose any more"
     w.close()
     w, s = opened(settings=settings)
-    assert abs(w.width() - 700) < 4 and w.height() == window.cassette(), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
+    assert abs(w.width() - wide) < 4 and w.height() == window.cassette(), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
     put(s, song(s, 1, "saved")), wait(400)
     assert w.height() == window.cassette() + look.tall(window.ROW) + window.END, "and it still gets higher by itself"
-    w.resize(700, 540), wait(300), w.close()
+    w.resize(wide, 540), wait(300), w.close()
     assert not w.isVisible(), "nothing to lose, so it doesn't ask"
     w, s = opened(settings=settings)
     assert abs(w.height() - 540) < 4, "who made it that high gets it like that"
@@ -569,7 +570,7 @@ def small_and_big():
             known.cache_clear()
         qt.setFont(look.font(13))
     for bigger in 1.0, 1.25, 1.5, 2.25:
-        text(bigger)
+        text(max(1.0, min(bigger, look.biggest())))
         w, s = opened()
         few(s), board.setText(link(9)), w.look_at_clipboard()
         s.say("YouTube wants a break. Next try at 7:05 PM. Turning off a VPN can help.", bad=True, action="Try now", do=lambda: None)

@@ -656,7 +656,7 @@ class Songs(QObject):
         if self.result and self.result.text:
             self.spoken.emit(self.result.spoken, False)
         elif one:
-            self.spoken.emit(f"{one.spoken}, {self.says(one)}.", False)
+            self.spoken.emit(f"{one.spoken}, {self.says(one).rstrip('.')}.", False)
 
     # ---------- the folder ----------
     def kept(self):

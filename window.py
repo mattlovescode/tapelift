@@ -1037,7 +1037,7 @@ class Window(look.DropIn, QWidget):
     def event(self, e):
         if e.type() == QEvent.Type.WindowActivate:
             if self.songs.unseen:  # a screen reader says nothing about a window behind others. And first it says which window this is
-                QTimer.singleShot(500, self.songs.tell_end)
+                QTimer.singleShot(500, self, self.songs.tell_end)
             self.look_at_clipboard(), self.songs.seen()
             system.Taskbar.number(0)
         return super().event(e)
