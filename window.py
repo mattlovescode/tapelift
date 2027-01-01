@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMenu, QMenuBar, QScrollArea, QScroller, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMenu, QMenuBar, QScrollArea, QScroller, QToolTip, QWidget
 
 import look
 import songs as engine
@@ -129,7 +129,7 @@ class Says(QWidget):
     def paintEvent(self, _):
         p, r, color = brush(self), QRectF(self.rect()), C[self.sign or ("ink" if self.strong else "faded")]
         if self.sign:
-            r.setLeft(22)
+            r.setLeft(look.broad(22))
         pixels, weight = (15, 600) if self.strong else (14, 500)
         words = sentence_lines(self.text, pixels, weight, int(r.width()))
         high = min(tall(20 if len(words) == 1 else 18), r.height() / len(words))
@@ -203,8 +203,11 @@ class Tape(QWidget):
         shape.addRoundedRect(view, 4 * k, 4 * k)
         p.fillPath(shape, C["no tape"])
         far = 34 * k + view.width() * (0.07 + 0.95 * self.seen)  # a bit of it is there from the start, and in the end it's all there
+        end, pixels = left.x() + far, 15 if k > 0.7 * look.BIGGER else 13
+        half = wide_of(self.number, pixels, 700) / 2 + 3
+        tight = bool(self.number) and 2 * half > max(end - view.left(), view.right() - end)  # the number has no room beside the tape's end: it stands on it
         p.save(), p.setClipPath(shape)
-        p.setPen(QPen(C["progress"], 3 * k) if self.loop.wanted else Qt.PenStyle.NoPen), p.setBrush(C["tape"])
+        p.setPen(QPen(C["progress"], 3 * k) if self.loop.wanted and not tight else Qt.PenStyle.NoPen), p.setBrush(C["tape"])
         p.drawEllipse(left, far, far)
         p.restore()
         for at, turned in (left, self.turned[0]), (right, self.turned[1]):
@@ -216,11 +219,8 @@ class Tape(QWidget):
                 p.drawRect(QRectF(-2.2 * k, -15 * k, 4.4 * k, 6 * k)), p.rotate(60)
             p.restore()
         if self.number:
-            end, side, pixels = left.x() + far, self.side.now, 15 if k > 0.7 * look.BIGGER else 13
-            x = ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part
-            half = wide_of(self.number, pixels, 700) / 2 + 3
-            if 2 * half > max(end - view.left(), view.right() - end):  # or of both
-                x = view.center().x()
+            side = self.side.now
+            x = view.center().x() if tight else ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part, or of both
             x = max(view.left() + half, min(view.right() - half, x))  # also while it changes sides
             p.setFont(look.font(pixels, 700, digits=True)), p.setPen(C["hub"])
             p.drawText(QRectF(round(x) - w, view.y(), 2 * w, view.height()), Qt.AlignmentFlag.AlignCenter, self.number)
@@ -341,14 +341,14 @@ class Row(QWidget):
         draw_cover(p, self, song, QRectF(16, (self.height() - size) / 2, size, size), 0.4 if quiet or bad else 1)
         r = QRectF(16 + size + 12, 0, self.button.x() + 4 - 12 - 16 - size - 12, self.height())
         ink, color = C["faded" if quiet else "ink"], C["bad" if bad else "good" if song.state == "saved" and not song.lost else "faded"]
-        below = sentence_lines(self.window_.songs.says(song), 13, 500, int(r.width()) - 22 * bad)
-        names, cut = name_lines(song.name, 15, 500 if song.state == "waiting" else 600, int(r.width()), max(1, 3 - len(below)))
+        below = sentence_lines(self.window_.songs.says(song), 13, 500, int(r.width()) - look.broad(22) * bad)
+        names, cut = name_lines(song.name, 15, 600, int(r.width()), max(1, 3 - len(below)))
         one, two = tall(20 if len(names) + len(below) == 2 else 18), tall(18 if len(names) + len(below) == 2 else 16)
         y = r.center().y() - (one * len(names) + two * len(below)) / 2
         name = QRectF(r.x(), y, r.width(), one * len(names))
         if song.name:
-            stack(p, name, [(line, 15, 500 if song.state == "waiting" else 600, ink, one) for line in names])
-            used = wide_of(names[-1], 15, 500 if song.state == "waiting" else 600) + 8  # who made it stands behind it, if there's room
+            stack(p, name, [(line, 15, 600, ink, one) for line in names])
+            used = wide_of(names[-1], 15, 600) + look.broad(8)  # who made it stands behind it, if there's room
             if song.artist and r.width() - used > tall(56):
                 cut |= look.one_line(p, QRectF(r.x() + used, name.bottom() - one, r.width() - used, one), song.artist, look.font(15), C["faded"])
         else:
@@ -356,7 +356,7 @@ class Row(QWidget):
         line = QRectF(r.x(), name.bottom(), r.width(), two * len(below))
         if bad:
             look.sign(p, "bad", r.x(), line.y() + two / 2, color, ground)
-            line.setLeft(r.x() + 22)
+            line.setLeft(r.x() + look.broad(22))
         stack(p, line, [(text, 13, 500, color, two) for text in below], digits=True)
         if song.length and not self.narrow and not bad and not song.lost and song.state != "cancelled":  # all in one column, whatever the buttons say
             p.setFont(look.font(13, digits=True)), p.setPen(C["faded"])
@@ -372,7 +372,7 @@ class Row(QWidget):
             if list_.rows[-1:] != [self]:
                 look.card(p, self, r.adjusted(tall(COVER) + 12, 3, 0, 0), 0, C["rule"])
             return
-        look.card(p, self, r, 2, C["track"])
+        look.card(p, self, r, 2, look.shade(C["edge"], 0.25))
         look.card(p, self, QRectF(r.x(), r.y(), r.width() * (self.slide.now if self.slide else song.fraction), r.height()), 2, C["progress"])
         if song.step != "downloading" and not look.CALM[0]:  # nothing to measure right now: a light goes over the line
             long = r.width() / 5
@@ -656,8 +656,8 @@ class Question(QWidget):
     def place(self):
         window, high = self.window_, tall(44) + 8
         self.setGeometry(window.rect())
-        self.paper = QRect(window.label.x(), window.label.y(), window.label.width(), max(window.label.height(), tall(156)))
-        x, y = self.paper.x() + window.pad - 4, self.paper.y() + 12 + tall(40) + tall(24) + 12
+        self.paper = QRect(window.label.x(), window.label.y(), window.label.width(), max(window.label.height(), tall(144)))
+        x, y = self.paper.x() + window.pad - 4, self.paper.y() + 12 + tall(40) + tall(24) + 8
         for button in self.stay, self.stop:
             button.setGeometry(x, y, button.sizeHint().width(), high)
             x += button.width() + 4
@@ -670,9 +670,9 @@ class Question(QWidget):
         p.setFont(look.font(look.fitting(words, 28, inside.width()), wide=True)), p.setPen(C["ink"])
         p.drawText(QRectF(inside.x(), inside.y(), inside.width(), tall(40)), Qt.AlignmentFlag.AlignVCenter, words)
         stack(p, QRectF(inside.x(), inside.y() + tall(40), inside.width(), tall(24)), [(line, 14, 500, C["faded"], tall(18)) for line in sentence_lines(self.text(), 14, 500, int(inside.width()))])
-        free = r.bottom() - self.stay.geometry().bottom()
+        free = r.bottom() - self.stay.geometry().bottom() + 3  # from the button's edge: the ring around it is mostly not there
         for i, color in enumerate(look.STRIPES if free > 48 else ()):
-            look.card(p, self, QRectF(r.x(), round(r.bottom() - free / 2) - 8 + 8 * i, r.width(), 8 * (3 - i)), 0, color)
+            look.card(p, self, QRectF(r.x(), round(r.bottom() - free / 2) - 12 + 8 * i, r.width(), 8 * (3 - i)), 0, color)
 
     def keyPressEvent(self, e):
         """No key gets to what's behind the question."""
@@ -762,6 +762,7 @@ class Window(look.DropIn, QWidget):
     def color_bar(self):
         """The title bar has the color of what's right under it."""
         look.title_bar(self, *(C[name] for name in (("shell", "ink") if self.left else ("case", "case text"))))
+        QToolTip.setPalette(QApplication.palette())  # Qt gives them colors of the system, yellow on Windows, and again each time those change
 
     # ---------- how high it is ----------
     def is_ours(self):
@@ -821,10 +822,10 @@ class Window(look.DropIn, QWidget):
         def gap(small, big):
             return round(small + (big - small) * unfolded)
 
-        edge, self.pad, line, foot = gap(8, 16), gap(12, 16), gap(tall(44), tall(52)), tall(32) + gap(4, 28)
+        edge, self.pad, line, foot = gap(8, 16), gap(8, 16), gap(tall(44), tall(52)), tall(32) + gap(4, 24)
         self.margin = edge + self.pad  # from the cassette's edge to its words
         self.label = QRect(self.left + edge, self.top + edge, self.column - 2 * edge, self.face - edge - foot)
-        left, right, y = self.left + self.margin, self.left + self.column - self.margin, self.label.y() + gap(8, 12)
+        left, right, y = self.left + self.margin, self.left + self.column - self.margin, self.label.y() + gap(8, 16)
         blue = max(wide_of(words, 16, 700) for words in ("Get MP3s", "Finish them")) + 32
         self.go.setGeometry(right - blue - 4, y - 4, blue + 8, line + 8)
         self.box.setGeometry(left - Line.FRONT, y, right - blue - 12 - left + Line.FRONT, line)
@@ -1110,7 +1111,7 @@ class Window(look.DropIn, QWidget):
         for key, words in self.songs.actions(song):
             menu.addAction(words, lambda key=key: self.songs.act(key, song))
         button = at if at and not mouse else self.rows[song].button
-        menu.popup(at if mouse else button.mapToGlobal(QPoint(button.width() - 4 - menu.sizeHint().width(), button.height() - 2)))  # their right edges in line
+        menu.popup(at if mouse else button.mapToGlobal(QPoint(button.width() - 4 - menu.sizeHint().width(), button.height() + 2)))  # their right edges in line
         if not mouse and button.ring:
             menu.setActiveAction(menu.actions()[0])
 

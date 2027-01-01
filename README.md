@@ -22,6 +22,7 @@
 <tr><td><b>Ready to use</b></td><td>Play a finished song with one click, or drag it into a folder, a chat or a video editor.</td></tr>
 <tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song that's already in the folder isn't downloaded again.</td></tr>
 <tr><td><b>Keeps going</b></td><td>No internet for a while? It waits and goes on. Closed it halfway? Next time it offers to finish.</td></tr>
+<tr><td><b>Fits your computer</b></td><td>Light or dark, bigger text, more contrast, less motion: it does what your computer does. Everything works with the keyboard too.</td></tr>
 <tr><td><b>Stays working</b></td><td>YouTube changes often, so the downloader updates itself once a day.</td></tr>
 </table>
 

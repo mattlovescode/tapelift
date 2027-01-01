@@ -137,6 +137,11 @@ def tall(pixels):
     return math.ceil(pixels * BIGGER / 4) * 4
 
 
+def broad(pixels):
+    """A sign, or the room beside a word: grows with the text."""
+    return round(pixels * BIGGER)
+
+
 @functools.lru_cache(5000)  # the same words are measured again for every picture of a movement
 def wide_of(text, pixels, weight=500, wide=False):
     """How wide the text is on one line."""
@@ -189,8 +194,8 @@ def one_line(p, rect, text, letters, color):
     p.setPen(color)
     text = " ".join(text.split())
     shown = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
-    flags = Qt.TextFlag.TextSingleLine | Qt.TextFlag.TextDontClip  # some letters, like the Hindi ones, are higher than ours
-    p.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter | flags, shown)
+    ours = QFontMetricsF(letters)  # where our own letters would stand: emoji and Russian ones are higher, and would push the line down
+    p.drawText(QPointF(rect.x(), rect.center().y() + (ours.ascent() - ours.descent()) / 2), shown)
     return shown != text
 
 
@@ -235,6 +240,9 @@ def cover(jpeg, width, height, radius, dpr):
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(small)
     p.drawRoundedRect(0, 0, w, h, radius * dpr, radius * dpr)
+    thin = max(1, round(dpr))  # an edge, for the ones that are as white or as dark as the card
+    p.setBrush(Qt.BrushStyle.NoBrush), p.setPen(QPen(QColor(128, 128, 128, 90), thin))
+    p.drawRoundedRect(QRectF(thin / 2, thin / 2, w - thin, h - thin), radius * dpr - thin / 2, radius * dpr - thin / 2)
     p.end()
     done = QPixmap.fromImage(out)
     done.setDevicePixelRatio(dpr)
@@ -243,17 +251,18 @@ def cover(jpeg, width, height, radius, dpr):
 
 def sign(p, what, x, y, color, ground=None):
     """The small signs, all with the same round pen and 16 wide. x is where they start and y their middle. `ground` is what a warning lies on."""
+    p.save(), p.translate(x, y), p.scale(BIGGER, BIGGER)
     if what == "bad":
-        return warning(p, x, y, color, ground)
-    p.save(), p.translate(x, y - 8)
+        return warning(p, 0, 0, color, ground), p.restore()
+    p.translate(0, -8)
     p.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.setBrush(Qt.BrushStyle.NoBrush)
     if what == "play":
         p.setBrush(color)
         p.drawPolygon(QPolygonF([QPointF(4.5, 2.8), QPointF(13, 8), QPointF(4.5, 13.2)]))
     elif what == "again":
-        p.drawArc(QRectF(2, 2, 12, 12), round(-19.5 * 16), round(-295.5 * 16))
-        p.drawPolyline(QPolygonF([QPointF(12.3, 3.7), QPointF(15.3, 6.7), QPointF(15.3, 2.7)])), p.drawLine(QPointF(15.3, 6.7), QPointF(11.3, 6.7))
+        p.drawArc(QRectF(2, 3, 10, 10), round(-19.5 * 16), round(-295.5 * 16))
+        p.drawPolyline(QPolygonF([QPointF(10.6, 4.4), QPointF(13.1, 6.8), QPointF(13.1, 2.9)])), p.drawLine(QPointF(13.1, 6.8), QPointF(9.2, 6.8))
     elif what == "good":
         p.drawPolyline(QPolygonF([QPointF(2.5, 8.5), QPointF(6.5, 12.5), QPointF(13.5, 4)]))
     elif what == "remove":
@@ -453,7 +462,9 @@ class LinkBox(QLineEdit):
     def contextMenuEvent(self, e):
         menu = self.createStandardContextMenu()
         for action in menu.actions():
+            action.setIcon(QIcon())  # like the menu of a song
             if action.objectName() == "edit-paste":
+                action.setText(action.text().split("\t")[0] + "\t" + QKeySequence(QKeySequence.StandardKey.Paste).toString(QKeySequence.SequenceFormat.NativeText))
                 action.triggered.disconnect()
                 action.setEnabled(True)
                 action.triggered.connect(lambda: self.pasted(system.clipboard().text()))
@@ -466,7 +477,7 @@ def dress_menu(menu):
     menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     menu.setStyleSheet("QMenu { background: %s; border: 1px solid %s; padding: 4px } QMenu::item { color: %s; padding: 8px 28px 8px 16px; border-radius: 4px } "
                        "QMenu::item:selected { background: %s; color: %s } QMenu::item:disabled { background: transparent; color: %s } QMenu::separator { height: 1px; margin: 4px 0; background: %s }"
-                       % tuple(C[name].name() for name in ("paper", "edge", "ink", "blue", "on blue", "edge", "edge")))
+                       % tuple(C[name].name() for name in ("paper", "edge", "ink", "blue", "on blue", "edge", "rule")))
     return menu
 
 
@@ -509,12 +520,12 @@ class Button(Press):
         return {"blue": (16, 700), "line": (15, 600)}.get(self.kind, (13, 600))
 
     def sizeHint(self):
-        wide, sign = wide_of(self.text(), *self.letters()), 20 * bool(self.sign and self.text())
+        wide, sign = wide_of(self.text(), *self.letters()), broad(20) * bool(self.sign and self.text())
         if self.kind == "words":
             return QSize(math.ceil(wide) + 16, tall(32))
         if not self.text():  # only a sign, in a circle
             return QSize(tall(32) + 8, tall(32) + 8)
-        return QSize(math.ceil((wide + sign + (24 if self.kind == "pill" else 32)) / 4) * 4 + 8, tall(36 if self.kind == "pill" else 44) + 8)
+        return QSize(math.ceil((wide + sign + (broad(24) if self.kind == "pill" else 32)) / 4) * 4 + 8, tall(36 if self.kind == "pill" else 44) + 8)
 
     def paintEvent(self, _):
         p, r, over = QPainter(self), QRectF(self.rect()), self.underMouse() or self.isDown()
@@ -532,16 +543,16 @@ class Button(Press):
                 card(p, self, inner, round_, C[self.on + "over"] if self.on else C["track"])
         else:
             quiet = self.quiet and not over and not self.hasFocus()
-            card(p, self, inner, round_, C["track"] if over else None, None if quiet or self.meaning == "more" else C["edge"])
+            card(p, self, inner, round_, shade(C["edge"], 0.17) if over else None, None if quiet or self.meaning == "more" else C["edge"])
             if self.kind == "line" or self.meaning in ("cancel", "remove", "more"):
                 color = C["ink" if over or self.kind == "line" else "faded"]
         if self.deaf:
             p.setOpacity(0.4)
         text = self.text()
         if self.sign:
-            x = inner.center().x() - (wide_of(text, *self.letters()) / 2 + 10 if text else 8)
+            x = inner.center().x() - (wide_of(text, *self.letters()) / 2 + broad(10) if text else broad(8))
             sign(p, self.sign, x, inner.center().y(), color)
-            inner.setLeft(x + 20)
+            inner.setLeft(x + broad(20))
         p.setFont(font(*self.letters()))
         p.setPen(color)
         if text:
