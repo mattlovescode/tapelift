@@ -634,9 +634,9 @@ class Songs(QObject):
     def title(self):
         """For the title bar and the taskbar: the number first, because the end gets cut off there."""
         now = self.totals(self.batch)
+        if self.hold and self.busy:
+            return ("Can't reach YouTube" if self.hold.kind == "offline" else f"Next try at {clock(self.hold.until)}") + " - Tapelift"
         if now.busy:
-            if self.hold:
-                return ("Can't reach YouTube" if self.hold.kind == "offline" else f"Next try at {clock(self.hold.until)}") + " - Tapelift"
             return (f"{now.done:,} of {now.size:,}" if now.size > 1 else f"{int(sum(s.fraction for s in self.batch if s.busy) * 100)}%") + " - Tapelift"  # the same percent as in its row
         if self.unseen:
             return (f"{now.failed:,} didn't work" if now.failed else "Done") + " - Tapelift"
