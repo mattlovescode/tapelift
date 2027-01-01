@@ -40,13 +40,33 @@ def until(what, seconds=10):
 less, bigger, contrast = system.wishes()
 assert isinstance(less, bool) and 1 <= bigger <= 2.25 and isinstance(contrast, bool)
 print("less motion, bigger text, more contrast:", less, bigger, contrast)
+if not system.WINDOWS and not system.MAC:  # with GNOME's big letters, less motion and high contrast, and with a gsettings that says nonsense
+    with tempfile.TemporaryDirectory() as tmp:
+        path, pretend = os.environ["PATH"], Path(tmp) / "gsettings"
+        pretend.write_text('#!/bin/sh\ncase $3 in text-scaling-factor) echo 1.25;; enable-animations) echo false;; *) echo true;; esac\n')
+        pretend.chmod(0o755)
+        os.environ["PATH"] = f"{tmp}:{path}"
+        assert system.wishes() == (True, 1.25 if app.platformName() == "wayland" else 1.0, True), system.wishes()  # X11 makes everything bigger by itself
+        pretend.write_text("#!/bin/sh\necho No such schema\n")
+        assert system.wishes() == (False, 1.0, False), system.wishes()
+        os.environ["PATH"] = path
 
 # the list keeps the computer awake, and lets go again, also where there's nothing to do that with
+def locks():  # what keeps a Mac awake
+    return subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout
+
+
 system.stay_awake(True), system.stay_awake(True), wait(300)
-if not system.WINDOWS and system.awake is not True:
+if system.MAC:
+    assert "Songs are downloading" in locks(), locks()
+elif not system.WINDOWS and system.awake is not True:
     print("kept awake by", system.awake.args[0], "" if system.awake.poll() is None else f"(ended with {system.awake.returncode})")
 system.stay_awake(False)
 assert not system.awake
+if system.MAC:
+    wait(300)
+    assert "Songs are downloading" not in locks(), locks()
+    system.stay_awake(True), system.stay_awake(False)  # and once more
 path, calls = os.environ["PATH"], []
 if not system.WINDOWS:
     os.environ["PATH"] = "/nowhere"
