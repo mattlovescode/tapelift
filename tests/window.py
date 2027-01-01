@@ -30,12 +30,22 @@ inside, wrong = [], []  # errors in signals and events: Qt only prints those
 sys.excepthook = lambda *e: (inside.append(e), sys.__excepthook__(*e))
 
 
+class Mouse:
+    """Where the mouse is. Not the real one: somebody may be using it."""
+    at = QPoint(-50, -50)
+    pos = classmethod(lambda cls: cls.at)
+
+
+window.QCursor = Mouse
+
+
 def link(i):
     return f"https://youtu.be/song{i:07d}"
 
 
 def opened(live=False, settings=None, speed=6.0):
     board.clear(), fake.OPENED.clear()
+    Mouse.at = QPoint(-50, -50)
     s = fake.make(live, speed)
     s.settings = settings
     w = Window(s)
@@ -155,7 +165,8 @@ def songs_come_in():
     until(lambda: ends)
     wait(800)
     assert [x.state for x in s.songs] == ["saved", "saved", "failed"], [x.state for x in s.songs]
-    assert w.says.text == "2 songs are saved, 1 didn't work." and w.all.text() == "Clear list" and w.tape.seen == 1 and not w.tape.loop.wanted
+    assert w.says.text == "2 songs are saved, 1 didn't work." and w.all.text() == "Clear list" and not w.tape.loop.wanted
+    assert abs(w.tape.seen - 2 / 3) < .01, "what didn't work isn't on the tape"
     w.open.click(), button(w, "Play, Night Bus Home").click()
     assert [what for what, _ in fake.OPENED] == ["show", "play"]
     w.all.click(), wait(50)
@@ -163,6 +174,20 @@ def songs_come_in():
     press(w, K.Key_Z, CTRL), wait(300)
     assert len(s.songs) == 3 and not w.action.isVisible(), "Ctrl+Z brings them back"
     w.grab().save(f"window-{qt.platformName()}.png")
+
+
+def cancelling():
+    """All of them at once, and it can be undone."""
+    w, s = opened()
+    put(s, song(s, 3, "saved"), *[song(s, i, "working", "downloading", .5) for i in (4, 5)], song(s, 6)), wait(600)
+    assert w.tape.number == "1 of 4" and .4 < w.tape.seen < .6, w.tape.seen
+    w.all.click(), wait(600)
+    assert w.says.text == "Cancelled 3 songs." and not w.tape.number, w.says.text
+    assert abs(w.tape.seen - 1 / 4) < .01, f"the tape goes back to what's saved: {w.tape.seen}"
+    w.action.click(), wait(600)  # the other button listens again after half a second
+    assert s.totals().busy == 3 and w.tape.number == "1 of 4", "Undo"
+    w.all.click(), wait(600), s.forget_answer(), w.all.click(), wait(700)
+    assert not s.songs and w.tape.seen == 0, (len(s.songs), w.tape.seen)
 
 
 def keyboard():
@@ -313,8 +338,12 @@ def heights():
     assert w.height() == low + row + window.END
     put(s, *[song(s, i, "saved") for i in range(1, 3)]), wait(400)
     assert w.height() == low + 3 * row + window.END
+    Mouse.at = w.list.mapToGlobal(QPoint(300, 20))
     s.remove(first), wait(400)
-    assert w.height() == low + 2 * row + window.END
+    assert w.height() == low + 3 * row + window.END, "it doesn't get lower under the mouse"
+    Mouse.at = QPoint(-50, -50)
+    qt.sendEvent(w.list, QEvent(QEvent.Type.Leave)), wait(400)
+    assert w.height() == low + 2 * row + window.END, "but after that"
     put(s, *[song(s, i, "saved") for i in range(3, 60)]), wait(400)
     tall = w.height()
     assert low + 3 * row < tall <= w.screen().availableGeometry().height() and w.frameGeometry().bottom() <= w.screen().availableGeometry().bottom()
@@ -426,11 +455,6 @@ def anything(seconds=12):
     w, s = opened(live=True, speed=8)
     list_, bar, high = w.list, w.list.verticalScrollBar(), look.tall(window.ROW)
 
-    class Mouse:
-        at = QPoint(-50, -50)
-        pos = classmethod(lambda cls: cls.at)
-    window.QCursor = Mouse
-
     def mouse(over):
         Mouse.at = w.mapToGlobal(QPoint(200 if over else -50, list_.y() + 20))
         over or qt.sendEvent(list_, QEvent(QEvent.Type.Leave))
@@ -477,7 +501,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, keyboard, every_button, mouse, finger, closing, heights, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, heights, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:

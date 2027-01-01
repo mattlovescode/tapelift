@@ -218,8 +218,10 @@ class Tape(QWidget):
         if self.number:
             end, side, pixels = left.x() + far, self.side.now, 15 if k > 0.7 * look.BIGGER else 13
             x = ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part
-            if wide_of(self.number, pixels, 700) + 6 > max(end - view.left(), view.right() - end):  # or of both
+            half = wide_of(self.number, pixels, 700) / 2 + 3
+            if 2 * half > max(end - view.left(), view.right() - end):  # or of both
                 x = view.center().x()
+            x = max(view.left() + half, min(view.right() - half, x))  # also while it changes sides
             p.setFont(look.font(pixels, 700, digits=True)), p.setPen(C["hub"])
             p.drawText(QRectF(round(x) - w, view.y(), 2 * w, view.height()), Qt.AlignmentFlag.AlignCenter, self.number)
 
@@ -333,7 +335,7 @@ class Row(QWidget):
         all_, ground = self.rect().adjusted(-1, -1, 1, 1), C["held" if self.button.hasFocus() or self.more.hasFocus() else "over" if over else "paper"]
         p.fillRect(all_, ground)  # at 125 % its edges lie between two pixels: both are its own
         if self.glow:
-            p.fillRect(all_, look.shade(look.STRIPES[1], self.glow * 0.5))
+            p.fillRect(all_, look.shade(look.STRIPES[1], self.glow * (0.5 if C["paper"].lightness() > 128 else 0.3)))
         quiet, bad = song.state in ("waiting", "cancelled") or song.lost, song.state == "failed"
         size = tall(COVER)
         draw_cover(p, self, song, QRectF(16, (self.height() - size) / 2, size, size), 0.4 if quiet or bad else 1)
@@ -680,7 +682,7 @@ class Window(look.DropIn, QWidget):
     def __init__(self, songs):
         super().__init__()
         self.songs, self.rows, self.note = songs, {}, engine.Note()
-        self.over = self.wrong = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about
+        self.over = self.wrong = self.stopping = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about
         self.last = self.taskbar = None  # the song that had the keyboard last. The taskbar comes when the window is shown
         self.left = self.top = self.pad = self.margin = 0  # place() works these out
         self.label, self.column, self.face, self.ours = QRect(), tall(WIDE), tall(OPEN), tall(OPEN)  # ours: the last height that the window chose itself
@@ -969,7 +971,8 @@ class Window(look.DropIn, QWidget):
         songs = self.songs
         everything, now, reading = songs.totals(), songs.totals(songs.batch), any(p.reading for p in songs.lists)
         busy = bool(everything.busy or reading)
-        part = now.fraction if now.busy else float(now.done > 0 and not reading)
+        size = len(songs.batch) if self.stopping else now.size
+        part = now.fraction if now.busy else now.saved / size if size and not reading else 0.0  # in the end, what's on the tape is what's saved
         self.tape.tell(part, f"{now.done:,} of {now.size:,}" if now.busy and now.size > 1 else "", busy and not songs.hold)
         self.list.light.run(any(song.state == "working" and song.step != "downloading" for song in songs.batch))
         words = "Cancel all" if reading or everything.busy and len(songs.songs) > 1 else "Clear list" if songs.songs and not busy else ""  # one song has its own Cancel
@@ -1100,7 +1103,13 @@ class Window(look.DropIn, QWidget):
         ask.open()
 
     def all_of_them(self):
-        self.songs.cancel_all() if self.all.meaning == "Cancel all" else self.songs.clear()
+        self.cancel_all() if self.all.meaning == "Cancel all" else self.songs.clear()
+
+    def cancel_all(self):
+        """The tape goes back to what's saved of everything that was wanted."""
+        self.stopping = True
+        self.songs.cancel_all()
+        self.stopping = False
 
 
 def menu_bar(window):
@@ -1126,7 +1135,7 @@ def menu_bar(window):
         now = songs.totals()
         actions["Cancel all"].setEnabled(now.busy > 0), actions["Clear list"].setEnabled(bool(songs.songs) and not now.busy)
 
-    menu("File", ("Open folder", songs.open_folder, "Ctrl+O"), ("Change folder...", window.ask_folder, ""), None, ("Cancel all", songs.cancel_all, "Ctrl+."), ("Clear list", songs.clear, ""), None, ("Close", window.close, key.Close),
+    menu("File", ("Open folder", songs.open_folder, "Ctrl+O"), ("Change folder...", window.ask_folder, ""), None, ("Cancel all", window.cancel_all, "Ctrl+."), ("Clear list", songs.clear, ""), None, ("Close", window.close, key.Close),
          ("About Tapelift", lambda: songs.say(f"Tapelift {engine.VERSION}. Free, made by mattlovescode."), "", QAction.MenuRole.AboutRole)).aboutToShow.connect(look_at_list)
     menu("Edit", ("Undo", lambda: box.undo() if box.isUndoAvailable() else window.undo(), key.Undo), ("Redo", box.redo, key.Redo), None,
          ("Cut", box.cut, key.Cut), ("Copy", window.copy, key.Copy), ("Paste", lambda: window.paste(system.clipboard().text()), key.Paste), ("Select all", box.selectAll, key.SelectAll))

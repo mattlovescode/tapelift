@@ -563,16 +563,8 @@ s.names.put((0, 0, s.songs[0]))
 until(lambda: s.songs[0].cover)
 assert not s.songs[0].bare
 
-# a sharper picture for a song that's shown big: asked for once, and the small one doesn't come back over it
-asked = []
-downloader.get = lambda address: asked.append(address) or b"sharp jpg"
-s.sharpen(s.songs[0]), s.sharpen(s.songs[0])
-until(lambda: s.songs[0].cover == b"sharp jpg")
-assert len(asked) == 1 and s.songs[0].vid in asked[0]
-s._heard.emit("cover", s.songs[0], b"jpg", None), s._heard.emit("cover", s.songs[0], None, None)
-wait(50)
-assert s.songs[0].cover == b"sharp jpg" and not s.songs[0].bare
-downloader.get = get
+s._heard.emit("cover", s.songs[0], None, None), wait(50)
+assert s.songs[0].cover and not s.songs[0].bare, "what's here stays"
 s.cancel_all()
 s = make()
 s.ready = False

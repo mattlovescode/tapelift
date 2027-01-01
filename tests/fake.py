@@ -156,7 +156,6 @@ system.copy_file = lambda path: OPENED.append(("copy", Path(path)))
 system.browse = lambda link: OPENED.append(("browse", link))
 system.stay_awake = lambda on: None
 engine.Songs.is_lost = lambda self, song: song.lost  # made-up songs have no file. For one that's gone: song.lost = True
-engine.Songs.sharpen = lambda self, song: setattr(song, "sharp", True)  # nothing here ever asks the real YouTube
 
 
 def vid(i): return f"song{i:07d}"

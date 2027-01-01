@@ -94,7 +94,7 @@ class Song:
     def __init__(self, vid, folder, title="", artist="", seconds=None, playlist=None, inside=""):
         self.vid, self.folder, self.title, self.artist, self.seconds, self.playlist = vid, Path(folder), title, artist, seconds, playlist
         self.inside = inside  # the playlist its link came from, if only this song was wanted
-        self.cover, self.bare, self.sharp = None, False, False  # a small JPEG as bytes, once it's here. bare: there's none to be had. sharp: a better one was asked for
+        self.cover, self.bare = None, False  # a small JPEG as bytes, once it's here. bare: there's none to be had
         self.looking = not title  # its name is on its way
         self.path, self.had, self.lost, self.turn, self.place, self.breaks = None, False, False, (0, 0), (0, 0), 0
         self.restart()
@@ -873,7 +873,7 @@ class Songs(QObject):
     def hear_name(self, kind, thing, value):
         """A song's, an offer's or a playlist's name or picture is here, or can't be found (None)."""
         if kind == "cover":
-            thing.cover = max(thing.cover or b"", value or b"", key=len) or None  # a sharper one can be here first
+            thing.cover = value or thing.cover
             thing.bare = not thing.cover
         elif isinstance(thing, Playlist):
             thing.name = thing.name or (value[0] if value else "")
@@ -966,17 +966,6 @@ class Songs(QObject):
                 if not name:
                     self._heard.emit("name", thing, None, None)
                 self._heard.emit("cover", thing, None, None)
-
-    def sharpen(self, song):
-        """For a song that's shown big: YouTube's small picture gets soft there. Not every video has a better one."""
-        def go():
-            try:
-                self._heard.emit("cover", song, downloader.get(f"https://i.ytimg.com/vi/{song.vid}/hq720.jpg"), None)
-            except Exception:
-                pass
-        if not song.sharp:
-            song.sharp = True
-            threading.Thread(target=go, daemon=True).start()
 
     def read_playlist(self, playlist):
         try:
