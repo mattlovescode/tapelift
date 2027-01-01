@@ -1,17 +1,19 @@
 """Colors, fonts, drawing, movement, and the small parts every window needs. Everything here was tried with Qt 6.9.3."""
 import ctypes
+import functools
 import gc
 import math
 import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 import PySide6
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QDrag, QFont, QFontDatabase, QIcon, QImage, QKeySequence, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit
+from PySide6.QtGui import QColor, QDrag, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
 
 import system
 
@@ -22,24 +24,24 @@ STRIPES = [QColor(c) for c in ("#ff5a1f", "#ffc53d", "#2447f5")]  # from top to 
 COLORS = """
 shell        #e8ebf0    #12141c    the window itself
 paper        #ffffff    #1c1f2b    a surface with things on it
-rule         #cfd5df    #323748    lines and edges nobody has to see
+over         #f1f3f7    #252939    a song with the mouse on it
+peach        #ffe2d7    #421b0e    the part of the orange stripe that's still to come
+butter       #fff0c8    #3d2e0a    the same in yellow
+sky          #dbe1fd    #181f56    and in blue
+label        #ffffff    #14161f    a button on a stripe, with `on label` text
+label over   #f1f3f7    #323748
+on label     #14161f    #f2f4f8
 edge         #71829f    #666f91    edges people do have to see: the link box, an outlined button, the scroll bar (3 to 1)
 ink          #14161f    #f2f4f8    text
 faded        #565e70    #a0a8ba    less important text (4.5 to 1)
 blue         #2447f5    #3f5efb    the one main button, with `on blue` text
-blue over    #1636d6    #5570ff    the same with the mouse over it
+blue over    #1636d6    #3150ea    the same with the mouse over it
 on blue      #ffffff    #ffffff
 link         #2447f5    #8fa2ff    words you can press
 ring         #2447f5    #a9b8ff    the ring around what has the keyboard
-orange       #ff5a1f    #ff5a1f    something is moving now. Never as text on light
-yellow       #ffc53d    #ffc53d    never alone on light
-progress     #f54100    #ff5a1f    a progress bar, on `track`
-track        #e8ebf0    #323748
+track        #e8ebf0    #323748    what you can press, with the mouse over it
 good         #0a7347    #5fd6a0    words for what went well
 bad          #c2261b    #ff9b8f    words for what didn't
-glass        #14161f    #0a0b10    the window in the cassette
-tape         #5c4033    #5c4033
-hub          #ffffff    #f2f4f8
 """
 TABLE = {line[:13].strip(): line[13:].split()[:2] for line in COLORS.strip().splitlines()}
 C = {name: QColor(light) for name, (light, _) in TABLE.items()}  # the colors of now. Always read them from here while painting
@@ -60,10 +62,10 @@ def follow_colors(app, changed=lambda: None):
         palette, dark, last[0] = QPalette(), app.styleHints().colorScheme() == Qt.ColorScheme.Dark, more_contrast()
         C.update({name: QColor(both[dark]) for name, both in TABLE.items()})
         if last[0] and system.WINDOWS:
-            for names, number in (("shell,paper,glass,track", 5), ("ink,faded,rule,edge,good,bad", 8), ("link", 26), ("blue,blue over,ring,progress,orange", 13), ("on blue", 14)):
+            for names, number in (("shell,paper,over,track,peach,butter,sky,label,label over", 5), ("ink,faded,edge,good,bad,on label", 8), ("link", 26), ("blue,blue over,ring", 13), ("on blue", 14)):
                 C.update({name: theirs(number) for name in names.split(",")})
         elif last[0]:
-            C.update(rule=C["edge"], edge=C["faded"], faded=C["ink"])
+            C.update(edge=C["faded"], faded=C["ink"])
         for role, name in ((QPalette.ColorRole.Window, "shell"), (QPalette.ColorRole.Base, "paper"), (QPalette.ColorRole.AlternateBase, "shell"), (QPalette.ColorRole.Button, "paper"), (QPalette.ColorRole.ToolTipBase, "paper"),
                            (QPalette.ColorRole.WindowText, "ink"), (QPalette.ColorRole.Text, "ink"), (QPalette.ColorRole.ButtonText, "ink"), (QPalette.ColorRole.ToolTipText, "ink"), (QPalette.ColorRole.PlaceholderText, "faded"),
                            (QPalette.ColorRole.Highlight, "blue"), (QPalette.ColorRole.HighlightedText, "on blue"), (QPalette.ColorRole.Link, "link"), (QPalette.ColorRole.Mid, "edge")):
@@ -80,6 +82,15 @@ def follow_colors(app, changed=lambda: None):
     swap()
 
 
+def title_bar(window):
+    """On Windows 11 the title bar gets the window's own color. Call it once the window is shown, and when the colors change."""
+    if system.WINDOWS:
+        plain, handle = system.wishes()[2], ctypes.c_void_p(int(window.winId()))
+        for what, color in (35, C["shell"]), (36, C["ink"]):
+            value = ctypes.c_uint(0xFFFFFFFF if plain else color.red() | color.green() << 8 | color.blue() << 16)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, what, ctypes.byref(value), 4)  # Windows 10 doesn't know these, and nothing happens
+
+
 # ---------- letters ----------
 BIGGER = 1.0  # Windows can ask for bigger text. font() already takes care of it: so no heights that can't grow
 
@@ -94,8 +105,13 @@ def load_fonts():
 def font(pixels, weight=500, wide=False, digits=False):
     """Tapelift's own letters: 500, 600 or 700. wide=True is the big extra bold one from the banner, for very few words.
     Letters it doesn't have, like Japanese or Arabic, come from the system by themselves. digits=True keeps numbers in place while they change."""
+    return make_font(round(pixels * BIGGER), weight, wide, digits)
+
+
+@functools.lru_cache
+def make_font(size, weight, wide, digits):
     f = QFont(["Tapelift Display"] if wide else ["Tapelift Text"])
-    f.setPixelSize(round(pixels * BIGGER))
+    f.setPixelSize(size)
     f.setWeight(QFont.Weight(800 if wide else weight))
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     if wide:
@@ -108,13 +124,32 @@ def font(pixels, weight=500, wide=False, digits=False):
     return f
 
 
+def tall(pixels):
+    """A height with text in it: grows with the text, and stays a multiple of 4."""
+    return math.ceil(pixels * BIGGER / 4) * 4
+
+
+@functools.lru_cache(5000)  # the same words are measured again for every picture of a movement
+def wide_of(text, pixels, weight=500, wide=False):
+    """How wide the text is on one line."""
+    return math.ceil(QFontMetricsF(font(pixels, weight, wide)).horizontalAdvance(text))
+
+
+@functools.lru_cache(5000)
+def high_of(text, pixels, weight, width):
+    """How high the text gets when it wraps at this width. At least one line."""
+    flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute | Qt.TextFlag.TextWordWrap
+    return math.ceil(QFontMetricsF(font(pixels, weight)).boundingRect(QRectF(0, 0, max(1, width), 9999), int(flags), text or " ").height())
+
+
 def one_line(p, rect, text, letters, color):
     """One line, cut with an ellipsis, always from the left of rect, also Arabic and Hebrew. Returns True if it was cut: then it needs a tooltip."""
     p.setFont(letters)
     p.setPen(color)
     text = " ".join(text.split())
     shown = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
-    p.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine, shown)
+    flags = Qt.TextFlag.TextSingleLine | Qt.TextFlag.TextDontClip  # some letters, like the Hindi ones, are higher than ours
+    p.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter | flags, shown)
     return shown != text
 
 
@@ -164,6 +199,56 @@ def cover(jpeg, width, height, radius, dpr):
     return done
 
 
+def triangle(p, x, y, color):
+    """Play. y is its middle."""
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawPolygon(QPolygonF([QPointF(x, y - 6), QPointF(x + 10, y), QPointF(x, y + 6)]))
+
+
+def shade(color, strong):
+    """The color, see-through."""
+    color = QColor(color)
+    color.setAlphaF(strong)
+    return color
+
+
+def corner(size):
+    """How round a picture of this size is."""
+    return 8 if size > 100 else 4
+
+
+def no_cover(p, r, ink):
+    """In the place of a picture that isn't there yet, or never comes: the window of a cassette."""
+    size, hole = r.width(), QPainterPath()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(shade(ink, 0.12))
+    p.drawRoundedRect(r, corner(size), corner(size))
+    hole.addRoundedRect(QRectF(r.center().x() - size * 0.3, r.center().y() - size * 0.13, size * 0.6, size * 0.26), size * 0.13, size * 0.13)
+    for side in -1, 1:
+        hole.addEllipse(r.center() + QPointF(side * size * 0.17, 0), size * 0.07, size * 0.07)
+    p.drawPath(hole)
+
+
+def no_name(p, r, px, ink):
+    """A bar in the place of words in this size that are on their way."""
+    high = px * 0.65
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(shade(ink, 0.15))
+    p.drawRoundedRect(QRectF(r.left(), r.center().y() - high / 2, min(px * 10, r.width()), high), high / 2, high / 2)
+
+
+def warning(p, x, y, color, ground):
+    """The sign in front of bad news: 16 wide, y is its middle."""
+    p.setPen(QPen(color, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(color)
+    p.drawPolygon(QPolygonF([QPointF(x + 8, y - 5), QPointF(x + 14, y + 5), QPointF(x + 2, y + 5)]))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(ground)
+    p.drawRoundedRect(QRectF(x + 7.1, y - 3.4, 1.8, 5), 0.9, 0.9)
+    p.drawEllipse(QPointF(x + 8, y + 3.9), 1.1, 1.1)
+
+
 # ---------- movement ----------
 CALM = [False]  # the person asked their computer for less motion
 
@@ -173,7 +258,8 @@ class Slide(QVariantAnimation):
 
     def __init__(self, parent, draw, start=0.0, ms=180, curve=QEasingCurve.Type.OutCubic):
         super().__init__(parent)
-        self.now, self.ms, self.draw = start, ms, draw
+        self.now = self.aim = start
+        self.ms, self.draw = ms, draw
         self.setEasingCurve(curve)
         self.valueChanged.connect(self.step)
 
@@ -182,8 +268,16 @@ class Slide(QVariantAnimation):
             self.now = value
             self.draw(value)
 
-    def to(self, value, ms=None):
+    def jump(self, value):
+        """There at once, and nothing is drawn yet: to start from there."""
         self.stop()
+        self.now = self.aim = value
+
+    def to(self, value, ms=None):
+        if value == self.aim and self.state() == self.State.Running:  # it's on its way, and doesn't start over
+            return
+        self.stop()
+        self.aim = value
         if CALM[0] or value == self.now:
             return self.step(value)
         self.setStartValue(float(self.now))
@@ -193,13 +287,20 @@ class Slide(QVariantAnimation):
 
 
 class Loop(QObject):
-    """Something that goes round while songs come in: draw(0..1) again and again. Stands still when CALM or when nobody can see it."""
+    """Something that goes round while songs come in: draw(0..1) again and again, 30 times a second. Stands still when CALM or when nobody can see it."""
 
     def __init__(self, widget, draw, ms=2400):
         super().__init__(widget)
-        self.widget, self.wanted, self.handle = widget, False, None
+        self.widget, self.draw, self.wanted, self.handle, self.last, self.least = widget, draw, False, None, 0.0, 30 / ms
         self.turn = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=ms, loopCount=-1)
-        self.turn.valueChanged.connect(lambda value: self.look() if CALM[0] else draw(value))
+        self.turn.valueChanged.connect(self.step)
+
+    def step(self, value):
+        if CALM[0]:
+            return self.look()
+        if value is not None and not 0 <= value - self.last < self.least:
+            self.last = value
+            self.draw(value)
 
     def run(self, on):
         self.wanted = on
@@ -223,7 +324,9 @@ class Loop(QObject):
 
 
 # ---------- parts ----------
-KEYS = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason, Qt.FocusReason.ShortcutFocusReason)
+KEYS = Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason, Qt.FocusReason.ShortcutFocusReason
+BACK = Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason  # from another program, or from a menu: a ring that was there stays
+ALONE = Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta
 
 
 class Press(QAbstractButton):
@@ -242,7 +345,7 @@ class Press(QAbstractButton):
         return self.keys and self.hasFocus()
 
     def focusInEvent(self, e):
-        self.keys = e.reason() in KEYS or self.keys and e.reason() == Qt.FocusReason.ActiveWindowFocusReason
+        self.keys = e.reason() in KEYS or self.keys and e.reason() in BACK
         super().focusInEvent(e)
         self.update()
 
@@ -250,11 +353,24 @@ class Press(QAbstractButton):
         super().focusOutEvent(e)
         self.update()
 
+    def mousePressEvent(self, e):
+        self.keys = False
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, _):
+        """Nothing: Qt would take the second half of a double click for another press."""
+
     def keyPressEvent(self, e):
-        self.keys = True
+        if not self.keys and e.key() not in ALONE:  # it was clicked before: from now on it has a ring
+            self.keys = True
+            self.update()
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):  # Qt only knows the space bar here
-            return self.click()
-        super().keyPressEvent(e)
+            if not e.isAutoRepeat():  # once, also when it's held down
+                self.click()
+        elif e.key() == Qt.Key.Key_Space:
+            super().keyPressEvent(e)
+        else:
+            e.ignore()  # for the window. With the arrows, Qt would go to some other button
 
 
 class LinkBox(QLineEdit):
@@ -267,7 +383,10 @@ class LinkBox(QLineEdit):
         self.setAccessibleName("YouTube link")
 
     def keyPressEvent(self, e):
-        self.pasted(system.clipboard().text()) if e.matches(QKeySequence.StandardKey.Paste) else super().keyPressEvent(e)
+        if not e.matches(QKeySequence.StandardKey.Paste):
+            super().keyPressEvent(e)
+        elif not e.isAutoRepeat():
+            self.pasted(system.clipboard().text())
 
     def contextMenuEvent(self, e):
         menu = self.createStandardContextMenu()
@@ -276,8 +395,119 @@ class LinkBox(QLineEdit):
                 action.triggered.disconnect()
                 action.setEnabled(True)
                 action.triggered.connect(lambda: self.pasted(system.clipboard().text()))
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dress_menu(menu)
         menu.popup(e.globalPos())
+
+
+def dress_menu(menu):
+    """A right-click menu with room around its words, in the colors of now. It goes away by itself."""
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    menu.setStyleSheet("QMenu { background: %s; border: 1px solid %s; padding: 4px } QMenu::item { color: %s; padding: 8px 28px 8px 16px; border-radius: 4px } "
+                       "QMenu::item:selected { background: %s; color: %s } QMenu::item:disabled { background: transparent; color: %s } QMenu::separator { height: 1px; margin: 4px 0; background: %s }"
+                       % tuple(C[name].name() for name in ("paper", "edge", "ink", "blue", "on blue", "edge", "edge")))
+    return menu
+
+
+class Button(Press):
+    """Every button here. kind: "blue" is the one next step, "label" stands on a stripe, "line" has an edge, "words" is only its words.
+    `does` is called when it's pressed. When it starts to mean something else, it doesn't listen for half a second: who wanted to cancel shouldn't start the music."""
+
+    def __init__(self, parent, text="", does=lambda: None, kind="words", color="link", icon=""):
+        super().__init__(parent, text)
+        self.does, self.kind, self.color, self.icon, self.meaning, self.deaf_until, self.big, self.seen = does, kind, color, icon, None, 0.0, False, None
+        self.clicked.connect(self.obey)
+
+    def obey(self):
+        if time.monotonic() > self.deaf_until:
+            self.does()
+
+    def mean(self, meaning, text, name=""):
+        """What it's about from now on: anything that can be compared, its words, and its name for screen readers."""
+        if meaning != self.meaning:
+            self.deaf_until, self.meaning = time.monotonic() + 0.5 if self.meaning else 0.0, meaning
+        if text != self.text():
+            self.setText(text)
+        if (name or text) != self.accessibleName():
+            self.setAccessibleName(name or text)
+
+    def letters(self):
+        """How big and how strong."""
+        return (16, 700) if self.kind == "blue" else (15 if self.big else 13, 600)
+
+    def sizeHint(self):
+        wide = wide_of(self.text(), *self.letters()) + (16 if self.icon == "play" else 0)
+        return QSize(math.ceil((wide + (32 if self.big else 24)) / 4) * 4, tall(40 if self.big else 32))
+
+    def paintEvent(self, _):
+        p, r, over = QPainter(self), QRectF(self.rect()), self.underMouse() or self.isDown()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.seen:  # only this part of it: its stripe is still opening
+            p.setClipRect(self.seen)
+        if self.kind == "blue":
+            card(p, self, r, 8, C["blue over" if over else "blue"])
+        elif self.kind == "label":
+            card(p, self, r, 6, C["label over" if over else "label"])
+        elif self.kind == "line":
+            card(p, self, r, 6, C["over" if over else "paper"], C["edge"])
+        elif over:
+            card(p, self, r, 6, C["track"])
+        if self.ring:  # inside what's filled: around it, blue on a blue stripe wouldn't show
+            inside = {"blue": 4, "label": 3}.get(self.kind, 0)
+            card(p, self, r.adjusted(inside, inside, -inside, -inside), 4 if inside else 5, None, C[{"blue": "on blue", "label": "on label"}.get(self.kind, "ring")], 2)
+        color = C[{"blue": "on blue", "label": "on label"}.get(self.kind, self.color)]
+        p.setFont(font(*self.letters()))
+        p.setPen(color)
+        if self.icon == "dots":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            for side in -6, 0, 6:
+                p.drawEllipse(r.center() + QPointF(side, 0), 1.75, 1.75)
+        elif self.icon == "play":
+            x, y = r.center().x() - wide_of(self.text(), *self.letters()) / 2 - 8, r.center().y()
+            triangle(p, x, y, color)
+            r.setLeft(x + 16)
+            p.setPen(color)
+            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        else:
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+
+
+class Bar(QWidget):
+    """The scroll bar of a QScrollArea, drawn over its right margin: so what's in there never changes its width."""
+
+    def __init__(self, area):
+        super().__init__(area)
+        self.bar, self.held = area.verticalScrollBar(), None
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.bar.valueChanged.connect(self.update)
+        self.bar.rangeChanged.connect(self.update)
+        self.hide()
+
+    def handle(self):
+        """Where it starts and how long it is."""
+        room, page, most = self.height() - 8, self.bar.pageStep(), max(1, self.bar.maximum())
+        long = max(32, room * page / (page + most))
+        return 4 + (room - long) * self.bar.value() / most, long
+
+    def paintEvent(self, _):
+        p, (y, long) = QPainter(self), self.handle()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        wide = 8 if self.underMouse() or self.held is not None else 4
+        card(p, self, QRectF(self.width() - wide - 4, y, wide, long), wide / 2, C["edge"])
+
+    def mousePressEvent(self, e):
+        y, long = self.handle()
+        self.held = e.position().y() - y if y <= e.position().y() <= y + long else long / 2
+        self.mouseMoveEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.held is not None:
+            long = self.handle()[1]
+            self.bar.setValue(round((e.position().y() - self.held - 4) / max(1, self.height() - 8 - long) * self.bar.maximum()))
+
+    def mouseReleaseEvent(self, _):
+        self.held = None
+        self.update()
 
 
 def dropped_text(data):
