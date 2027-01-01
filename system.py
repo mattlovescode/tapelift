@@ -25,7 +25,7 @@ class OnlyOne:
     def __init__(self, name="tapelift"):
         self.name, self.window, self.server, self.mutex = f"{name}-{getpass.getuser()}", None, QLocalServer(), None
         end = time.monotonic() + 5  # the first one may still be starting, or is just closing
-        while not (there := self.wave()) and not self.alone(name) and time.monotonic() < end:
+        while not (there := self.wave()) and not self.alone(name, time.monotonic() > end):
             time.sleep(0.1)
         self.first = not there
         if self.first:
@@ -33,15 +33,17 @@ class OnlyOne:
             self.server.newConnection.connect(self.visit)
             self.server.listen(self.name)
 
-    def alone(self, name):
-        """Nobody else has this name on Windows, or not any more. The setup looks for it too."""
+    def alone(self, name, anyway):
+        """Nobody else has this name on Windows, or not any more, and now this one has it. The setup looks for it too. anyway: no more waiting."""
         if not WINDOWS:
             return True
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        if self.mutex:
-            kernel.CloseHandle(self.mutex)
-        self.mutex = kernel.CreateMutexW(None, False, name)
-        return ctypes.get_last_error() != 183
+        mine = kernel.CreateMutexW(None, False, name)
+        if ctypes.get_last_error() != 183 or anyway:
+            self.mutex = mine
+            return True
+        kernel.CloseHandle(mine)  # at once: two that wait would take each other for the first one
+        return False
 
     def wave(self):
         socket = QLocalSocket()
@@ -229,7 +231,9 @@ def blind():
 
 
 def pulling():
-    """A mouse button is down, maybe on an edge of the window: Qt doesn't know about that one."""
+    """A mouse button is down, maybe on the window's edge or its title bar: Qt doesn't know about those."""
+    if MAC:
+        return bool(mac(b"NSEvent", b"pressedMouseButtons", ctypes.c_ulong))
     return WINDOWS and bool((ctypes.windll.user32.GetAsyncKeyState(1) | ctypes.windll.user32.GetAsyncKeyState(2)) & 0x8000)
 
 

@@ -1,4 +1,5 @@
 """Checks what's different on Windows, Mac and Linux, with the real thing: python computer.py <app folder>"""
+import ctypes
 import faulthandler
 import os
 import subprocess
@@ -8,12 +9,17 @@ import time
 from pathlib import Path
 
 faulthandler.dump_traceback_later(50, exit=True)
-if sys.argv[1] == "second":  # started by this check itself
+if sys.argv[1] in ("second", "waiting"):  # started by this check itself
     sys.path.insert(0, sys.argv[2])
     import system
-    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtCore import QCoreApplication, QTimer
     app = QCoreApplication([])
-    sys.exit(0 if not system.OnlyOne("tapelift-check").first else 5)
+    print("here", flush=True)
+    only = system.OnlyOne("tapelift-check")
+    print("first" if only.first else "not first", flush=True)
+    if sys.argv[1] == "waiting" and only.first:
+        QTimer.singleShot(4000, app.quit), app.exec()
+    sys.exit(0 if not only.first else 5)
 
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 import look
@@ -95,6 +101,19 @@ with tempfile.TemporaryDirectory() as tmp:
     until(lambda: came)
     assert second.returncode == 0, second.returncode
     print(f"the second one was gone after {time.time() - began:.1f} s")
+    if system.WINDOWS:  # the first one is just closing when somebody clicks twice: one of the two opens, at once, and the other one brings it forward
+        one.server.close()
+        two = [subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "waiting", sys.path[0]], cwd=tmp, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        for other in two:
+            other.stdout.readline()
+        time.sleep(0.4)
+        ctypes.windll.kernel32.CloseHandle(one.mutex)
+        began = time.time()
+        said, took = sorted(other.stdout.readline().strip() for other in two), time.time() - began
+        for other in two:
+            other.wait(10)
+        assert said == ["first", "not first"] and took < 3, (said, took)
+        print(f"and one of two that waited was the first after {took:.1f} s")
 print("this computer: all good")
 sys.stdout.flush()
 os._exit(0)

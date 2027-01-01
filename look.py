@@ -25,7 +25,7 @@ COLORS = """
 shell        #e8ebf0    #2a2e3b    what the cassette lies on
 paper        #ffffff    #1c1f2b    its label, and the card with the songs
 over         #f1f3f7    #252939    a song with the mouse on it
-held         #e8ebf0    #2b3042    the song that has the keyboard
+held         #dde4f7    #2b3358    the song that was clicked or has the keyboard. Not like the shell: in a wide window the card would look cut in two
 rule         #cfd5df    #323748    lines nobody has to see
 edge         #71829f    #7680a3    edges people do have to see, on every ground: an outlined button, the scroll bar (3 to 1)
 off          #71829f    #666f91    words in a menu that can't be used now
@@ -561,7 +561,7 @@ class Button(Press):
             card(p, self, inner, round_, C["blue over" if over else "blue"])
             color = C["on blue"]
         elif self.kind == "words":
-            if over and not self.ring:
+            if over and not self.ring and C["track"] != C["paper"]:
                 card(p, self, inner, round_, C[self.on + "over"] if self.on else C["track"])
         else:
             quiet = self.quiet and not over and not self.hasFocus()

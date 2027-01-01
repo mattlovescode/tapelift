@@ -60,6 +60,7 @@ TEXTS = {
     "offline": "Can't reach YouTube. Check your internet.",
     "break": "YouTube wants a break. Try again in an hour.",
     "blocked": "Something here blocks YouTube. Try another network.",
+    "clock": "Check the date on this computer, then try again.",
     "refused": "YouTube refused this one. Try again in a few minutes.",
     "full": "Your disk is full. Make some room, then try again.",
     "private": "This video is private. Look for another version.",
@@ -81,13 +82,13 @@ TEXTS = {
     "private list": "That playlist is private or gone. If it's yours, make it unlisted on YouTube.",
     "empty list": "There are no songs in that playlist.",
     "no list": "Couldn't read that playlist.",
-    "part": "A part of Tapelift is missing. Install it again.",
+    "part": "A part of Tapelift is missing. Close and reopen it, or install it again.",
     "odd": "Something went wrong. Try again.",
 }
 HOPELESS = {"private", "age", "members", "country", "locked", "premium", "paid", "account", "gone"}  # trying again gives the same answer
 FOLDER = {"no folder", "no access", "full"}  # another folder can help
 WAITS = {"offline": 10, "break": 600}  # these pass by themselves, so it's worth trying again after this many seconds
-PASSING = FOLDER | {"break", "blocked", "refused", "changed", "part", "stuck", "soon", "live"}  # another day, another network or another folder can help: these songs are offered again next time
+PASSING = FOLDER | {"break", "blocked", "clock", "refused", "changed", "part", "stuck", "soon", "live"}  # another day, another network or another folder can help: these songs are offered again next time
 
 
 class DownloadError(Exception):
@@ -233,6 +234,7 @@ def already_saved(folder, name, vid):
 
 # What yt-dlp says, and which problem that is. The first one that fits counts.
 MEANINGS = (
+    (r"certificate (?:is not yet valid|has expired)", "clock"),
     (r"certificate|administrator|winerror 10013|wrong.version.number|tunnel connection failed|expecting value in '<", "blocked"),
     (r"getaddrinfo|failed to (?:resolve|establish)|timed out|connection (?:refused|reset|aborted|broken)|connectionreset|forcibly closed|unreachable|unable to connect to proxy|eof occurred|more expected", "offline"),
     (r"not a bot|http error (?:429|503)|too many requests|rate.limited|captcha", "break"),
@@ -249,6 +251,7 @@ MEANINGS = (
     (r"requires payment|purchase", "paid"),
     (r"sign in", "account"),
     (r"requested format|no video formats|player response|on this app|supported in this application|needs to be reloaded|report this issue", "changed"),
+    (r"ffmpeg not found", "part"),
     (r"conversion failed|file is empty", "unmade"),
     (r"unavailable|removed|not available", "gone"),
 )
@@ -364,7 +367,7 @@ def playlist(code):
             info = ydl.extract_info(f"https://music.youtube.com/browse/{code}" if code.startswith("MPREb_") else f"https://www.youtube.com/playlist?list={code}", download=False)
     except yt_dlp.utils.YoutubeDLError as error:
         problem = the_cause(error, log)
-        if problem.key not in ("offline", "break", "blocked"):
+        if problem.key not in ("offline", "break", "blocked", "clock"):
             private = re.search(r"private|does not exist|does the playlist exist|unviewable|not available", problem.raw, re.I)
             problem = DownloadError("private list" if private else "no list", problem.raw)
         raise problem from error
@@ -386,8 +389,8 @@ def let_go(error):
         error = error.__context__
 
 
-def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False, log=None):
-    """Downloads one video and returns the MP3's path, and whether it was already there.
+def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False, title="", log=None):
+    """Downloads one video and returns the MP3's path, and whether it was already there. With its title, if that's known, one that's there already is found without YouTube.
 
     It tells how it's going: "found" (title, channel, seconds), then "downloading" 0..1, then "converting" None.
     """
@@ -408,6 +411,10 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
             if total:
                 tell("downloading", min(d.get("downloaded_bytes", 0) / total, 1))
 
+    def named(ydl, info):
+        """What its MP3 is called."""
+        return (Path(ydl.prepare_filename(info)).name.rpartition(".")[0].lstrip(". ") or vid) + ".mp3"  # Macs hide names that start with a dot
+
     try:
         place = tempfile.TemporaryDirectory(prefix="tapelift-", ignore_cleanup_errors=True)
     except OSError as error:
@@ -416,7 +423,6 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
         options = {
             **base_options(log),
             "format": "bestaudio/best",
-            "paths": {"home": tmp},
             "outtmpl": "%(title).150B.%(ext)s",
             "windowsfilenames": True,
             "skip_unavailable_fragments": False,  # or a song that comes in pieces gets saved without the ones that were lost
@@ -432,14 +438,19 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
             ],
         }
         for go in range(3):
+            home = Path(tmp, str(go))  # an empty one each time: YouTube can send another format of the song by then, and yt-dlp would go on with it where the first one stopped
+            home.mkdir()
+            options["paths"] = {"home": str(home)}
             try:
                 with yt_dlp.YoutubeDL(options) as ydl:
+                    if title and (found := already_saved(folder, named(ydl, {"title": title, "ext": "mp3"}), vid)):  # a playlist that's pasted again has hundreds of these, and YouTube only answers about 300 times an hour
+                        return found, True
                     info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
                     check()
                     if info.get("live_status") in ("is_live", "is_upcoming"):
                         raise DownloadError("live" if info["live_status"] == "is_live" else "soon")
                     tell("found", (info.get("title") or "", plain(info.get("channel") or info.get("uploader")), info.get("duration")))
-                    name = (Path(ydl.prepare_filename(info)).name.rpartition(".")[0].lstrip(". ") or vid) + ".mp3"  # Macs hide names that start with a dot
+                    name = named(ydl, info)
                     if found := already_saved(folder, name, vid):
                         return found, True
                     if problem := cant_save(folder):  # before anything is downloaded
@@ -465,7 +476,7 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
                 check()
 
         check()
-        made = list(Path(tmp).glob("*.mp3"))
+        made = list(home.glob("*.mp3"))
         if not made:
             raise DownloadError("unmade")
         with saving:

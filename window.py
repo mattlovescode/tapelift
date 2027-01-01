@@ -299,6 +299,7 @@ class SongButton(look.Button):
 
     def mousePressEvent(self, e):
         list_ = self.row.window_.list
+        list_.hit = None
         if not list_.moving and time.monotonic() - list_.came > 0.5:  # or else it was meant for the song that was here before
             super().mousePressEvent(e)
 
@@ -430,6 +431,7 @@ class Row(QWidget):
 
     # with the mouse
     def mousePressEvent(self, e):
+        self.window_.list.hit = self
         finger = e.source() != Qt.MouseEventSource.MouseEventNotSynthesized  # that one scrolls
         self.pressed = e.position() if e.button() == Qt.MouseButton.LeftButton and not finger else None
         finger or self.button.setFocus(Qt.FocusReason.MouseFocusReason)  # so Ctrl+C copies the song that was clicked
@@ -441,7 +443,9 @@ class Row(QWidget):
             look.drag_song(self, self.window_.songs, self.song, look.cover(self.song.cover, size, size, 4, self.devicePixelRatioF()))
 
     def mouseDoubleClickEvent(self, e):
-        e.button() == Qt.MouseButton.LeftButton and self.button.meaning == "play" and self.button.click()
+        """Only if the first click was on this song too. On the Remove of the one above, that one goes, and this one comes up under the mouse."""
+        if e.button() == Qt.MouseButton.LeftButton and self.window_.list.hit is self and self.button.meaning == "play":
+            self.button.click()
 
     def contextMenuEvent(self, e):
         self.window_.menu(self.song, None if e.reason() == e.Reason.Keyboard else e.globalPos())
@@ -479,6 +483,7 @@ class List(QScrollArea):
         self.moves, self.gone = {}, []  # from where to where rows are gliding, and those that go away with them
         self.follow = self.late = False  # keeps the song that's being made in sight. The window gets lower once the mouse has left the songs
         self.missed = False  # something didn't work, but the mouse was on the songs when everything was done
+        self.hit = None  # the row that was pressed last, if it wasn't one of its buttons
         self.changed = False  # the work is somewhere else now
         self.hands_off = self.came = 0.0  # when the person last moved through the list, and when songs came
         self.setFrameShape(QFrame.Shape.NoFrame), self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -516,7 +521,7 @@ class List(QScrollArea):
 
     def add(self, new, at):
         self.came = time.monotonic()
-        seen, y, more, late = self.places(), self.verticalScrollBar().value(), len(new) * tall(ROW), new[0].song.playlist  # late: a playlist has been read, and that's no answer to what the person does right now
+        seen, y, more, late = self.places(), self.aim, len(new) * tall(ROW), new[0].song.playlist  # late: a playlist has been read, and that's no answer to what the person does right now
         held = self.held()
         self.take_rows()
         for row in new:
@@ -527,7 +532,7 @@ class List(QScrollArea):
             if at and self.rows[at - 1] in seen:  # and comes out from under the one above
                 seen.update(dict.fromkeys(new, seen[self.rows[at - 1]]))
             return self.arrange(seen, len(new), lambda view: self.sight(at, view))
-        if late and (held or y and (self.underMouse() or self.hands_off > late.asked)):  # they went somewhere else in the list since they pasted it: it stays there
+        if late and (held or y and (self.in_use() or self.hands_off > late.asked)):  # they went somewhere else in the list since they pasted it: it stays there
             return self.arrange(seen, len(new), lambda _: y + more)
         long = more > self.window_.view(len(self.rows))
         self.follow = self.follow or long
@@ -550,7 +555,7 @@ class List(QScrollArea):
         window, high, bar, count = self.window_, tall(ROW), self.verticalScrollBar(), len(self.rows)
         window.grow()  # at once, and not bit by bit: that flickers on some computers
         view, top = window.view(count), self.y()
-        value = max(0, min(aim(view) if aim else bar.value(), self.length(view) - view))
+        value = max(0, min(aim(view) if aim else self.aim, self.length(view) - view))
         most = -(-max(view, self.height()) // high) * high  # nothing glides further than one view of whole songs: a long playlist doesn't rush by
         self.roll.stop(), QScroller.scroller(self.viewport()).stop()
         self.body.resize(self.width(), max(self.length(view), self.body.height(), value + self.height()))
@@ -659,8 +664,8 @@ class List(QScrollArea):
         return max(0, at[0] - (view // tall(ROW) > at[-1] - at[0] + 1)) * tall(ROW) if at else None
 
     def in_use(self):
-        """The mouse or the keyboard is on a song."""
-        return self.underMouse() or bool(self.held())
+        """The mouse or the keyboard is on a song, or its menu is open."""
+        return self.underMouse() or bool(self.held() or QApplication.activePopupWidget())
 
     def keep_up(self):
         """A long list goes along with the work, until the person scrolls or points at it."""
@@ -813,6 +818,7 @@ class Window(look.DropIn, QWidget):
         self.left = self.top = self.pad = self.margin = 0  # place() works these out
         self.taps = [QPointF()]  # where the last two presses were
         self.pasted = "", 0.0  # what, and when
+        self.offered = None  # the last offer: when its name is here, it comes once more
         self.label, self.column, self.face, self.ours = QRect(), tall(WIDE), cassette(), cassette()  # ours: the last height that the window chose itself
         self.box, self.go = Line(self), look.Button(self, does=self.press, kind="blue")
         self.says, self.action, self.no = Says(self), look.Button(self, does=self.act), look.Button(self, does=songs.turn_down)
@@ -944,6 +950,10 @@ class Window(look.DropIn, QWidget):
         self.place()
         self.soon.start()
 
+    def moveEvent(self, _):
+        """There can be more room below it now, or less."""
+        self.soon.start()
+
     def place(self):
         """The window can be so low that the cassette folds: then the tape gets flat and the gaps small."""
         w, before = self.width(), self.left
@@ -1013,7 +1023,7 @@ class Window(look.DropIn, QWidget):
             self.box.setFocus(BY_ITSELF)
         good, self.pasted = self.songs.paste(text), (text, time.monotonic())
         self.wrong = not good or bool(self.songs.lost)
-        self.box.setText(" ".join(self.songs.lost) if good else text)
+        self.box.setText(" ".join(self.songs.lost) if good else text.strip() and text)
         if self.wrong:
             self.box.selectAll(), self.box.setFocus()
 
@@ -1038,9 +1048,10 @@ class Window(look.DropIn, QWidget):
 
     def offer(self, offer):
         """The person copied a link, or the offer is over."""
-        if offer and self.wrong:  # back with a better one: the wrong link can go
+        if offer and self.wrong and offer is not self.offered:  # back with a better one: the wrong link can go
             self.wrong = False
             self.box.setText("")
+        self.offered = offer
         if offer and offer is not self.box.offer and not self.question.isVisible():
             self.box.setFocus(BY_ITSELF)  # so Enter takes it
         self.show_next()
@@ -1057,10 +1068,11 @@ class Window(look.DropIn, QWidget):
         """The window comes to the front. Maybe the person just copied something."""
         if system.may_look():
             songs, box, copied = self.songs, self.box, system.clipboard().text()
-            if copied != songs.copied and not box.text():  # "Nothing copied yet" isn't true any more
+            new = copied != songs.copied
+            if new and not box.text():  # "Nothing copied yet" isn't true any more
                 self.typed()
             songs.look_at_clipboard(copied)
-            if songs.offer and songs.offer.kind != "left" and box.text() and not engine.downloader.links(box.text()):  # words that are no link hide the one that was copied
+            if new and songs.offer and songs.offer.kind != "left" and box.text() and not engine.downloader.links(box.text()):  # words that are no link hide the one that was copied
                 box.setText(""), self.typed()
 
     def hover(self, on):
@@ -1104,7 +1116,7 @@ class Window(look.DropIn, QWidget):
         if held in gone:  # the keyboard goes to the next one that stays. Before the button goes: Qt would hand it to some other song's
             i = order.index(held)
             stay = [song for song in order[i:] + order[i::-1] if song not in gone]
-            self.rows[stay[0]].button.setFocus(BY_KEY) if stay else self.box.setFocus(BY_ITSELF)
+            self.rows[stay[0]].button.setFocus(BY_KEY if self.focusWidget().keys else Qt.FocusReason.MouseFocusReason) if stay else self.box.setFocus(BY_ITSELF)
         self.list.remove([self.rows.pop(song) for song in songs if song in self.rows])
 
     def news(self, song):
@@ -1267,6 +1279,7 @@ class Window(look.DropIn, QWidget):
         """What can be done with a song: where the mouse is, or under this button. From the keyboard it opens under the song's own."""
         if song not in self.rows:  # it's just going away
             return
+        QScroller.scroller(self.list.viewport()).stop()  # a finger that's still on the songs: where it goes from now on, only the menu hears
         menu, mouse = look.dress_menu(Menu(self)), isinstance(at, QPoint)
         menu.dots = self.rows[song].more
         for key, words in self.songs.actions(song):

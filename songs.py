@@ -26,6 +26,7 @@ GET = "https://github.com/mattlovescode/tapelift#get-it"  # what to do on Window
 AT_ONCE = 2  # songs downloading at the same time
 STUCK = 5  # goes for a song that gets stuck while the internet is fine
 BREAKS = 30  # goes for a song while YouTube wants a break, ten minutes apart
+BROKEN = ImportError, SyntaxError, EOFError  # a file of the downloader is gone, or only half there: the power went off during an update
 
 Totals = namedtuple("Totals", "waiting working saved failed cancelled busy fraction size done")
 Hold = namedtuple("Hold", "kind until")  # nothing gets downloaded for now: "offline", or a "break" until then (time.time())
@@ -188,6 +189,7 @@ class Songs(QObject):
         self.answer = self.result = self.shown = None
         self.going = False  # a batch is on its way
         self.trouble = None  # a Note about a playlist that couldn't be read: it has no row that could say so
+        self.unread = {}  # those that could work another day: their codes and names
         self.unseen = False  # something finished and the person hasn't looked at the window since
         self.looked = 0.0  # when they did
         self.told = False  # that there's a new Tapelift, to a screen reader
@@ -338,7 +340,7 @@ class Songs(QObject):
                 new.append(song)
             elif known in again:
                 pass
-            elif known.state in ("failed", "cancelled") or self.is_lost(known):
+            elif known.state in ("failed", "cancelled") or self.is_lost(known, True):
                 again.append(known)
             elif known not in new:
                 old.append(known)
@@ -365,6 +367,7 @@ class Songs(QObject):
         if not any(p.code == code and p.reading for p in self.lists):
             playlist, self.trouble = Playlist(code), None
             self.lists.insert(0, playlist)
+            self.unread.pop(code, None)
             self.not_left({(code, None)})
             self.look_up(playlist)
             self.grouped.emit(playlist)
@@ -434,7 +437,7 @@ class Songs(QObject):
 
     def clear(self):
         """Takes everything out of the list that isn't busy."""
-        self.trouble = None
+        self.trouble, self.unread = None, {}
         self.remove(*self.songs, everything=True)
 
     def remove(self, *songs, everything=False):
@@ -550,17 +553,22 @@ class Songs(QObject):
                 song.folder = self.folder  # maybe it was stopped because it went to the wrong one
             {"cancel": self.cancel, "again": self.again, "remove": self.remove}[key](song)
 
-    def is_lost(self, song):
-        """Looks if the MP3 is still where it was saved. Call it before a drag too."""
+    def is_lost(self, song, quiet=False):
+        """Looks if the MP3 is still where it was saved. Call it before a drag too. quiet: when it's about many at once, files_moved() comes after them."""
         lost = song.state == "saved" and not os.path.exists(song.path)  # this one never raises, whatever the disk says
         if lost != song.lost:
             song.lost = lost
             self.changed.emit(song)
-            if song in self.batch and not self.going:
-                self.result = self.result_of(self.totals(self.batch))
-                self.show_line()
-            self.spoken.emit(f"{song.spoken}, {self.says(song)}.", False)
+            if not quiet:
+                self.files_moved()
+                self.spoken.emit(f"{song.spoken}, {self.says(song)}.", False)
         return lost
+
+    def files_moved(self):
+        """Away or back: then there can be something else to say about how it ended."""
+        if not self.going:
+            self.result = self.result_of(self.totals(self.batch))
+            self.show_line()
 
     # ---------- the line under the link box, the title bar, the screen reader ----------
     def say(self, text, bad=False, action="", do=None, spoken="", about="answer"):
@@ -622,7 +630,8 @@ class Songs(QObject):
         now, before = self.failed()  # the ones that can have another go
 
         if any(s.lost for s in songs) and not now and not before:  # "All 5 songs are in Music." isn't true any more
-            return None
+            here = sum(s.state == "saved" and not s.lost for s in songs)
+            return Note(f"{many(here)} {'is' if here == 1 else 'are'} still {where}." + f" {t.failed:,} didn't work." * bool(t.failed), bool(t.failed), "Open folder", show, "end") if here else None
 
         def again(songs, failed=0):
             return (f"Try {len(songs):,} again" if len(songs) < failed else "Try those again" if len(songs) > 1 else "Try it again"), lambda: self.try_again(songs)
@@ -658,7 +667,7 @@ class Songs(QObject):
     def seen(self):
         """The person is looking at the window."""
         if lost := [s for s in self.songs if s.lost]:  # the stick they're on can be back in. In a thread, because a disk can take its time
-            threading.Thread(target=lambda: [self.report("back", s) for s in lost if os.path.exists(s.path)], daemon=True).start()
+            threading.Thread(target=lambda: self.report("back", [s for s in lost if os.path.exists(s.path)]), daemon=True).start()
         if self.unseen:
             self.unseen, self.looked = False, time.monotonic()
             QTimer.singleShot(9000, self, self.show_line)  # then there's room for a new version
@@ -720,7 +729,12 @@ class Songs(QObject):
             if folder == downloader.MUSIC:
                 folder.mkdir(parents=True, exist_ok=True)
             if folder.is_dir():  # with the newest song selected: who knows how many are in there
-                return system.show(next((s.path for s in self.songs if s.state == "saved" and s.folder == folder and not self.is_lost(s)), folder))
+                before = sum(s.lost for s in self.songs)
+                newest = next((s.path for s in self.songs if s.state == "saved" and s.folder == folder and not self.is_lost(s, True)), folder)
+                if (gone := sum(s.lost for s in self.songs) - before) > 0:  # all of them went to a phone, for example: that's one sentence, and not one each
+                    self.spoken.emit(f"{many(gone)} {'is' if gone == 1 else 'are'} not in the folder anymore.", False)
+                self.files_moved()
+                return system.show(newest)
         except OSError:
             pass
         self.say(f"Can't find {where(folder)}. Press Change folder to choose another.", bad=True)
@@ -735,7 +749,7 @@ class Songs(QObject):
         file = self.unfinished_file()
         if not file:
             return
-        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [[p.code, p.name] for p in self.lists if p.reading] + [list(s) for s in (self.offer.left if self.offer else ())]
+        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [[p.code, p.name] for p in self.lists if p.reading] + [[code, name] for code, name in self.unread.items()] + [list(s) for s in (self.offer.left if self.offer else ())]
         self.left = list({(s[0], s[1]): s for s in left}.values())  # no doubles
 
         def job():
@@ -823,7 +837,7 @@ class Songs(QObject):
 
     def look_at_clock(self):
         """Is the break over? Not one long timer: those stand still while a laptop sleeps, and then the time it says is long gone."""
-        if not self.hold or time.time() >= self.hold.until:
+        if not self.hold or not 0 < self.hold.until - time.time() <= downloader.WAITS["break"]:  # longer than a whole break: the clock was wrong, and isn't any more
             self.try_now()
 
     def try_now(self):
@@ -892,7 +906,9 @@ class Songs(QObject):
         if kind == "no player":
             return self.say("Nothing on this computer plays MP3s yet. Get a music player, then press Play.", bad=True)
         if kind == "back":
-            return thing.lost and self.is_lost(thing)
+            for song in thing:
+                self.is_lost(song, True)
+            return self.files_moved()
         if kind == "ready":
             self.ready, self.updating = True, False
             for playlist in self.lists:
@@ -963,12 +979,14 @@ class Songs(QObject):
         self.update_soon(problem)
 
     def update_soon(self, problem):
-        """After some problems the next start gets the newest downloader, however short ago the last time was."""
-        if problem.key in ("changed", "refused", "part", "no list"):
-            try:
+        """After some problems the next start gets the newest downloader, however short ago the last time was. Without the stamp it gets all of it, and that repairs it too."""
+        try:
+            if problem.key == "part":
+                STAMP.unlink(missing_ok=True)
+            elif problem.key in ("changed", "refused", "no list"):
                 os.utime(STAMP, (0, 0))
-            except OSError:
-                pass
+        except OSError:
+            pass
 
     def hear_later(self, song, problem, took, online):
         """Not this song's fault, or so it seems: it can have another go."""
@@ -1019,8 +1037,9 @@ class Songs(QObject):
     def hear_playlist(self, kind, playlist, value, go):
         if playlist not in self.lists or not playlist.reading or kind == "no playlist" and go != playlist.go:  # cancelled, here already, or an earlier go that gave up
             return
-        playlist.waits = False
         value, away = value if kind == "no playlist" else (value, False)
+        away = away or kind == "no playlist" and playlist.waits and value.key == "offline"  # the go that never got an answer ends just when the internet is back
+        playlist.waits = False
         playlist.breaks += bool(away and value.key == "break")
         if away and playlist.breaks < BREAKS:  # it waits, like a song
             playlist.waits = True
@@ -1035,6 +1054,8 @@ class Songs(QObject):
                 value = downloader.DownloadError("no list", value.raw)
             self.drop(playlist)
             self.update_soon(value)
+            if value.key in downloader.PASSING | {"no list"}:
+                self.unread[playlist.code] = playlist.name
             self.trouble = Note(str(value), True, "Try again", lambda: self.read(playlist.code))
             self.say(str(value), bad=True, action="Try again", do=self.trouble.do)
             return self.count()
@@ -1115,7 +1136,7 @@ class Songs(QObject):
             return self.report("playlist", playlist, downloader.playlist(playlist.code), go)
         except downloader.DownloadError as error:
             problem, away = error, isinstance(error, downloader.Later) and (error.key == "break" or not downloader.online())
-        except ImportError as error:  # a file of the downloader is gone
+        except BROKEN as error:
             problem = downloader.DownloadError("part", str(error))
         except Exception as error:
             problem = downloader.DownloadError("no list", str(error))
@@ -1134,7 +1155,7 @@ class Songs(QObject):
 
         began = time.monotonic()
         try:
-            tell("saved", downloader.download(song.vid, song.folder, tell, cancel.is_set))
+            tell("saved", downloader.download(song.vid, song.folder, tell, cancel.is_set, song.title))
         except downloader.Cancelled:
             pass
         except downloader.Later as problem:
@@ -1142,7 +1163,7 @@ class Songs(QObject):
             tell("later", (problem, took, problem.key == "offline" and downloader.online()))
         except downloader.DownloadError as problem:
             tell("failed", problem)
-        except ImportError as error:  # a file of the downloader is gone
+        except BROKEN as error:
             tell("failed", downloader.DownloadError("part", str(error)))
         except Exception as error:
             tell("failed", downloader.DownloadError("full" if getattr(error, "errno", 0) == 28 else "odd", f"{type(error).__name__}: {error}"))
@@ -1199,15 +1220,19 @@ def find_uv():
 
 
 def update_downloader(stamp):
-    """YouTube breaks old versions, so refresh yt-dlp once a day. If that doesn't work, it's tried again an hour later."""
+    """YouTube breaks old versions, so refresh yt-dlp once a day. If that doesn't work, it's tried again an hour later.
+    Without a stamp something in it was broken: then it's all made new, also when there's no newer version."""
+    broken = not stamp.exists()
     try:
         done = subprocess.run(
-            [find_uv(), "pip", "install", "-q", "-U", "--no-cache", "--python", sys.executable, "yt-dlp[default]"],
+            [find_uv(), "pip", "install", "-q", "-U", *["--reinstall"] * broken, "--no-cache", "--python", sys.executable, "yt-dlp[default]"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         ).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         done = False
+    if broken and not done:  # so the next start tries that again
+        return
     try:
         stamp.touch()
         if not done:

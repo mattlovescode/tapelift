@@ -179,6 +179,12 @@ def links():
     assert w.box.offer and not w.box.text(), "words that are no link don't hide the one that was copied"
     press(w, K.Key_Escape), QTest.keyClicks(w.box, "lighthouse"), w.look_at_clipboard()
     assert w.box.text() == "lighthouse", "they stay if nothing new was copied"
+    w.box.setText(""), board.setText(link(14)), w.look_at_clipboard(), QTest.keyClicks(w.box, "ada"), w.look_at_clipboard()
+    assert s.offer and w.box.text() == "ada", "also when the one that's offered was copied before"
+    w.paste("https://vimeo.com/1"), s.hear("name", s.offer, ("Lighthouse", "Ada Winter"), None)
+    assert "vimeo" in w.box.text() and w.says.sign == "bad", "and a link that's no good, when the name of the offered one is here"
+    w.paste("  \n "), press(w, K.Key_X)
+    assert w.box.text() == "x", "blanks would be there without anybody seeing them"
     w.box.setText(""), s.turn_down(), board.clear(), w.go.click()
     assert w.says.text.startswith("No link copied yet"), w.says.text
     board.setText("https://www.youtube.com/results?search_query=lighthouse"), w.look_at_clipboard()
@@ -299,7 +305,7 @@ def keyboard():
     menu_of(w).close(), press(w, K.Key_Left)
     assert "again, Paper Boats" in here(), here()
     w.focus(c), press(w, K.Key_Delete), wait(300)
-    assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here(), here()
+    assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here() and (has_keyboard(w).keys or not w.isActiveWindow()), here()
     press(w, K.Key_Z, CTRL), wait(300)
     assert has_keyboard(w).song is c and (has_keyboard(w).keys or not w.isActiveWindow()), "what comes back has the keyboard"
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
@@ -323,6 +329,9 @@ def keyboard():
     assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "and so does Down"
     bar.setValue(0), w.focus(w.list.rows[w.list.height() // look.tall(window.ROW)].song), w.focus(w.list.rows[0].song), wait(300)
     assert bar.value() == 0, "the second of two quick keys counts, also if the list hasn't moved yet"
+    w.focus(w.list.rows[w.list.height() // look.tall(window.ROW) - 1].song), wait(300)
+    QTest.keyClick(has_keyboard(w), K.Key_Down), QTest.keyClick(has_keyboard(w), K.Key_Delete), wait(600)
+    assert in_sight(has_keyboard(w).row).height() == look.tall(window.ROW) and not bar.value() % look.tall(window.ROW), "Down and Delete right after each other: the next one is in sight, and the list rests on a whole song"
     bar.setValue(far), w.list.touched(), w.focus(w.list.rows[20].song)
     press(w, K.Key_Tab), bar.setValue(0), w.list.touched(), press(w, K.Key_Tab), wait(200)
     assert here() == "YouTube link" and bar.value() == 0, "the song that the keyboard just left doesn't come back into sight"
@@ -349,6 +358,13 @@ def every_button():
         before = w.grab(area).toImage()
         b.setFocus(Qt.FocusReason.TabFocusReason), wait(10)
         assert w.grab(area).toImage() != before or not w.isActiveWindow(), f"no ring on {name(b)}"
+    w.box.setFocus()
+    track, look.C["track"] = look.C["track"], look.C["paper"]  # the contrast themes have one color for every ground: there the mouse gets a ring
+    w.action.setAttribute(Qt.WidgetAttribute.WA_UnderMouse)
+    picture = w.action.grab().toImage()
+    edge, ink, paper = (c.lightness() for c in (picture.pixelColor(picture.width() // 2, 1), look.C["ink"], look.C["paper"]))
+    assert abs(edge - ink) < abs(edge - paper), "and nothing may lie over it"
+    look.C["track"] = track
 
 
 def mouse():
@@ -370,8 +386,10 @@ def mouse():
     put(s, *[song(s, i, "saved") for i in range(1, 30)]), wait(700)
     fake.OPENED.clear()
     row = w.rows[s.songs[3]]
-    QTest.mouseDClick(row, LEFT, pos=QPoint(200, 20))
+    QTest.mouseClick(row, LEFT, pos=QPoint(200, 20)), QTest.mouseDClick(row, LEFT, pos=QPoint(200, 20))
     assert fake.OPENED == [("play", s.songs[3].path)], "a double click on a song plays it"
+    spot = look.C["held"]
+    assert row.grab(QRect(4, 4, 1, 1)).toImage().pixelColor(0, 0) == spot and spot not in (look.C["shell"], look.C["paper"], look.C["over"]), "it's the one that was clicked, and in a wide window the card isn't cut in two there"
     QTest.mouseClick(row.more, LEFT), wait(50)
     menu = menu_of(w)
     assert menu and len(menu.actions()) > 4, "the dots open the menu"
@@ -401,6 +419,9 @@ def mouse():
     look.CALM = [calm]
     assert turn(w.tape, -120, -60) == 3 * high, "a Mac and X11 say it in pixels too"
     assert turn(w.tape, -130) % high, "a touchpad isn't a wheel"
+    bar.setValue(high * 2), QTest.wheelEvent(w.windowHandle(), QPointF(w.tape.mapTo(w, w.tape.rect().center())), QPoint(0, -360)), wait(40)
+    s.remove(s.songs[-1]), wait(700)
+    assert bar.value() and not bar.value() % high, f"a song goes while the list rolls, and it rests on a whole one all the same: {bar.value() / high}"
     qt.setWheelScrollLines(lines), bar.setValue(0), wait(600)
     new = [song(s, i) for i in range(40, 43)]
     s.songs[:0] = new
@@ -411,6 +432,15 @@ def mouse():
     assert new[0].state == "waiting", "that click was meant for the song that was here before"
     wait(300), QTest.mouseClick(b, LEFT)
     assert new[0].state == "cancelled"
+
+    w, s = opened()
+    put(s, song(s, 0, problem="private"), *[song(s, i, "saved") for i in range(1, 6)]), wait(700)
+    b = w.rows[s.songs[0]].button
+    spot = b.mapTo(w, b.rect().center())
+    QTest.mouseClick(b, LEFT), wait(120)
+    for x in w.childAt(spot), w.rows[s.songs[0]]:
+        QTest.mouseDClick(x, LEFT)
+    assert len(s.songs) == 5 and not fake.OPENED, "a double click on Remove: its second half doesn't play the song that comes up there"
 
 
 def finger():
@@ -443,6 +473,17 @@ def finger():
     QScroller.scroller(w.list.viewport()).stop(), bar.setValue(0), wait(50)
     touch(middle(w.list.rows[0].button), rest=60), touch(middle(w.list.rows[2].button))
     assert [path for _, path in fake.OPENED[1:]] == [s.songs[0].path, s.songs[2].path], "two quick taps on two songs are two presses"
+    for i in range(12):
+        e = QTest.touchEvent(top, pad)
+        (e.move if i else e.press)(0, QPoint(300, y + 150 - 10 * i), top), e.commit(), wait(16)
+        if i == 6:
+            w.menu(s.songs[2])
+    e = QTest.touchEvent(top, pad)
+    e.release(0, QPoint(300, y + 40), top), e.commit(), wait(300), menu_of(w).close(), wait(900)
+    fake.OPENED.clear()
+    row = next(row for row in w.list.rows if in_sight(row).height() == row.height())
+    QTest.mouseClick(row.button, LEFT)
+    assert fake.OPENED == [("play", row.song.path)], "a menu that opened in the middle of a swipe: the buttons still work after that"
 
 
 def closing():
@@ -525,6 +566,16 @@ def heights():
     tall = w.height()
     assert low + 3 * row < tall <= w.screen().availableGeometry().height() and w.frameGeometry().bottom() <= w.screen().availableGeometry().bottom()
     assert (tall - low - window.END) % row == 0, "only whole songs"
+    if not WAYLAND:  # there a window doesn't hear that it was moved
+        at, bottom, pulling = w.pos(), w.screen().availableGeometry().bottom(), system.pulling
+        system.pulling = lambda: True
+        w.move(at.x(), bottom - low - 2 * row), wait(600)
+        assert w.height() == tall, "it waits until the mouse lets go of it"
+        system.pulling = pulling
+        until(lambda: w.height() < tall)
+        assert w.height() == w.height_for(60) and w.frameGeometry().bottom() <= bottom, "there's less room below it now"
+        w.move(at)
+        until(lambda: w.height() == tall)
     blind, system.blind, screen = system.blind, lambda: True, w.screen().availableGeometry()
     assert w.height_for(60) <= (screen.height() + low - 80) // 2 + 1, "where a window can't know its place, it was opened in the middle, and what's under it isn't the whole screen"
     system.blind = blind
@@ -588,6 +639,19 @@ def long_evening():
     for _ in range(3):
         one_is_done()
     assert 0 <= list_.first("working") - bar.value() < list_.height(), "it goes along with the work"
+    if not WAYLAND:
+        there = bar.value()
+        w.menu(s.songs[11]), wait(50), one_is_done(), one_is_done()
+        assert bar.value() == there, "but not away from under an open menu"
+        menu_of(w).close(), wait(50), one_is_done()
+        assert bar.value() > there
+    gone = s.songs[next(i for i, x in enumerate(s.songs) if x.state == "working") - 1]
+    s.fail(gone, engine.downloader.DownloadError("private")), s.changed.emit(gone), wait(600)
+    QTest.mouseClick(w.rows[gone].button, LEFT), wait(500)
+    assert gone not in s.songs and not has_keyboard(w).ring, "removed with the mouse: the next one has no ring"
+    for _ in range(4):
+        one_is_done()
+    assert 0 <= list_.first("working") - bar.value() < list_.height(), "and the list still goes along"
     top, long = list_.bar.handle()
     grip = QPoint(10, round(top + long / 2))
     QTest.mousePress(list_.bar, LEFT, pos=grip), QTest.mouseMove(list_.bar, grip + QPoint(0, 150)), QTest.mouseRelease(list_.bar, LEFT, pos=grip + QPoint(0, 150))

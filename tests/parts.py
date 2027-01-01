@@ -36,6 +36,9 @@ for said, key in {"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\u2019re 
                   "ERROR: [youtube] aaaaaaaaaaa: Something new. More": "odd", "ERROR: [youtube] a: Failed to extract any player response; please report this issue on https://github.com": "changed",
                   "ERROR: unable to download video data: <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1028)>": "offline",
                   "ERROR: [youtube] a: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate": "blocked",
+                  "ERROR: [youtube] a: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate is not yet valid (_ssl.c:1028)": "clock",
+                  "ERROR: [youtube] a: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired (_ssl.c:1028)": "clock",
+                  "ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path using --ffmpeg-location": "part",
                   "ERROR: HTTPSConnection(host='www.youtube.com', port=443): Failed to establish a new connection: [WinError 10051] Ein Socketvorgang bezog sich auf ein nicht verfuegbares Netzwerk": "offline",
                   "ERROR: Failed to establish a new connection: [WinError 10013] An attempt was made to access a socket in a way forbidden by its access permissions": "blocked",
                   "ERROR: ('Unable to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden'))": "blocked", "ERROR: ('Unable to connect to proxy', NewConnectionError('refused'))": "offline",
@@ -97,9 +100,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
         def process_ie_result(self, info, download):
             Pretend.goes += 1
+            home = Path(self.options["paths"]["home"])
+            assert not any(home.iterdir()), "half a file from the go before: this one can be another format, and yt-dlp would put the two together"
             if Pretend.says:
+                (home / "A song.webm.part").write_bytes(b"half")
                 raise yt_dlp.utils.DownloadError(Pretend.says.pop(0))
-            shutil.copy(mp3, Path(self.options["paths"]["home"]) / "A song.mp3")
+            shutil.copy(mp3, home / "A song.mp3")
 
     def get(says, folder):
         Pretend.says, Pretend.goes = list(says), 0
@@ -152,8 +158,11 @@ with tempfile.TemporaryDirectory() as tmp:
     threading.Thread(target=site.serve_forever, daemon=True).start()
 
     class InPieces(theirs):
+        called, asked = "In pieces", 0
+
         def extract_info(self, link, download):
-            return self.process_ie_result({"id": "a", "title": "In pieces", "extractor": "youtube", "extractor_key": "Youtube", "webpage_url": link, "formats": [
+            InPieces.asked += 1
+            return self.process_ie_result({"id": "a", "title": InPieces.called, "extractor": "youtube", "extractor_key": "Youtube", "webpage_url": link, "formats": [
                 {"format_id": "1", "url": f"http://127.0.0.1:{site.server_port}/a.m3u8", "ext": "mp4", "acodec": "aac", "vcodec": "none", "protocol": "m3u8_native"}]}, download=False)
 
     yt_dlp.YoutubeDL, tempfile.tempdir = InPieces, str(place)
@@ -175,6 +184,13 @@ with tempfile.TemporaryDirectory() as tmp:
     except d.Cancelled:
         pass
     assert not list(place.iterdir()) and len(list(folder.glob("In pieces*"))) == 3, f"nothing is left behind: {[*place.rglob('*')]}"
+
+    # a song that's there already is found by its title, and YouTube isn't asked: it only answers about 300 times an hour
+    for InPieces.called in "In pieces", 'What? "AC/DC" *live* <1/2> | 100% : Nr. 1...', ".hidden", "\u591c\u660e\u3051\u306e\u30d0\u30b9\u505c " * 30, "%(id)s":
+        first, had = d.download("aaaaaaaaaag", folder, title="Another name")
+        asked = InPieces.asked
+        assert not had and d.download("aaaaaaaaaag", folder, title=InPieces.called) == (first, True) and InPieces.asked == asked, first
+        assert d.download("aaaaaaaaaah", folder, title=InPieces.called)[0] != first and InPieces.asked == asked + 1, "another song with the same title"
     yt_dlp.YoutubeDL, tempfile.tempdir, d.time = theirs, None, real_time
 
     if os.name == "nt":  # an antivirus looks into the new file for a moment

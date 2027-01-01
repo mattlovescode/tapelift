@@ -157,7 +157,7 @@ system.copy_file = lambda path: OPENED.append(("copy", Path(path)))
 system.browse = lambda link: OPENED.append(("browse", link))
 system.stay_awake = lambda on: None
 engine.STAMP = Path(tempfile.gettempdir()) / "tapelift-check-update"  # the real one says when the downloader was last updated
-engine.Songs.is_lost = lambda self, song: song.lost  # made-up songs have no file. For one that's gone: song.lost = True
+engine.Songs.is_lost = lambda self, song, quiet=False: song.lost  # made-up songs have no file. For one that's gone: song.lost = True
 
 
 def vid(i): return f"song{i:07d}"
@@ -250,7 +250,7 @@ def pretend(speed=1.0):
         nap(1.5)
         return "Songs for the drive home", [(vid(i), *SONGS[i % len(SONGS)]) for i in range(24)], 2, False
 
-    def download(code, folder, tell=lambda kind, value: None, cancelled=lambda: False, log=None):
+    def download(code, folder, tell=lambda kind, value: None, cancelled=lambda: False, title="", log=None):
         n = number(code)
         title, artist, seconds = SONGS[n % len(SONGS)]
         nap(.6)
