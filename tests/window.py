@@ -1,6 +1,7 @@
 """Uses the window the way a person does, with a pretend YouTube, and takes pictures of it: python window.py <app folder> [part,part...]"""
 import faulthandler
 import os
+import random
 import sys
 import tempfile
 import time
@@ -15,12 +16,13 @@ import fake
 import look
 import songs as engine
 import system
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QScroller
 
 qt = look.make_app()
-from window import Window
+import window
+from window import Row, Window
 
 K, CTRL, LEFT = Qt.Key, Qt.KeyboardModifier.ControlModifier, Qt.MouseButton.LeftButton
 song, put, wait, board = fake.song, fake.put, fake.wait, fake.board
@@ -94,9 +96,11 @@ def links():
     board.setText(link(3)), press(w, K.Key_V, CTRL)
     assert len(s.songs) == 1 and not w.box.text()
     w.paste("https://vimeo.com/1")
-    assert "vimeo" in w.box.text() and w.box.selectedText() == w.box.text() and w.answer.note.bad
+    assert "vimeo" in w.box.text() and w.box.selectedText() == w.box.text() and w.says.sign == "bad"
     press(w, K.Key_Escape)
-    assert not w.box.text() and not w.answer.note.text, "Escape takes a wrong link away"
+    assert not w.box.text() and not w.says.sign, "Escape takes a wrong link away"
+    w.paste("https://vimeo.com/1"), press(w, K.Key_X)
+    assert w.box.text() == "x" and not w.says.sign, "and so does typing another one"
     w.paste("https://vimeo.com/1"), board.setText(link(4)), press(w, K.Key_V, CTRL)
     assert len(s.songs) == 2 and not w.box.text(), "the next one goes over it"
     press(w, K.Key_Tab, times=2), board.setText(link(5)), press(w, K.Key_V, CTRL)
@@ -106,17 +110,38 @@ def links():
     press(w, K.Key_Return)
     assert len(s.songs) == 4 and w.go.text() == "Paste"
     board.setText("my password"), w.go.click(), wait(30)
-    assert "password" not in w.box.text() + w.answer.note.text and w.answer.note.bad
+    assert "password" not in w.box.text() + w.says.text and w.says.sign == "bad"
     board.setText(link(7)), w.look_at_clipboard()
-    assert w.box.offer and w.go.text() == "Get MP3" and not w.answer.note.text, "a copied link is offered, and the wrong one forgotten"
+    assert w.box.offer and w.go.text() == "Get MP3" and not w.says.sign, "a copied link is offered, and the wrong one forgotten"
     press(w, K.Key_Return)
     assert len(s.songs) == 5 and not s.offer
-    board.setText(link(8)), w.look_at_clipboard(), wait(600), w.box.no.click()
+    board.setText(link(8)), w.look_at_clipboard(), wait(600), w.no.click()
     assert not s.offer and len(s.songs) == 5
     w.look_at_clipboard()
     assert not s.offer, "who said no isn't asked again"
     w.paste(link(3))
-    assert len(s.songs) == 5 and "already" in w.answer.note.text
+    assert len(s.songs) == 5 and "already" in w.says.text
+    for x in s.songs:
+        fake.change(s, x, state="saved", path=s.folder / "x.mp3")
+    s.forget_answer()
+    assert w.says.text.startswith("All 5 songs") and w.says.sign == "good"
+    board.setText(link(9)), w.look_at_clipboard()
+    assert w.says.text == "The link you copied", "and not that it's saved already: " + w.says.text
+    press(w, K.Key_Escape)
+    assert not s.offer and w.says.text.startswith("All 5 songs")
+
+
+def last_time():
+    """Songs that weren't finished last time are never lost by accident."""
+    w, s = opened()
+    s.propose(engine.Offer("left", "2 songs didn't finish last time", left=[(fake.vid(i), str(s.folder), *fake.SONGS[i]) for i in range(2)], yes="Finish them", no="Forget them"))
+    assert w.go.text() == "Finish them" and w.no.text() == "Forget them"
+    press(w, K.Key_Escape, times=3)
+    assert s.offer and len(s.offer.left) == 2, "Escape doesn't answer this"
+    board.setText(link(9)), w.look_at_clipboard()
+    assert s.offer.kind == "left", "these come first"
+    press(w, K.Key_Return)
+    assert len(s.songs) == 2 and s.offer and s.offer.kind == "song", "and then the link that was copied"
 
 
 def songs_come_in():
@@ -125,18 +150,18 @@ def songs_come_in():
     ends = []
     s.finished.connect(ends.append)
     w.paste(f"{link(1)} {link(2)} {link(7)}")
-    until(lambda: any(s.seats and x and x.step == "downloading" for s in (w,) for x in w.seats))
-    assert w.flag.note.text == "0 of 3 done" and w.windowTitle() == "0 of 3 - Tapelift" and w.all.text() == "Cancel all"
+    until(lambda: any(x.step == "downloading" for x in s.songs))
+    assert w.tape.number == "0 of 3" and w.windowTitle() == "0 of 3 - Tapelift" and w.all.text() == "Cancel all" and w.tape.loop.wanted
     until(lambda: ends)
     wait(800)
     assert [x.state for x in s.songs] == ["saved", "saved", "failed"], [x.state for x in s.songs]
-    assert w.flag.note.text == "2 songs are saved, 1 didn't work." and w.seats == [None, None] and w.all.text() == "Clear list"
-    w.flag.buttons[2].click(), button(w, "Play, Night Bus Home").click()
+    assert w.says.text == "2 songs are saved, 1 didn't work." and w.all.text() == "Clear list" and w.tape.seen == 1 and not w.tape.loop.wanted
+    w.open.click(), button(w, "Play, Night Bus Home").click()
     assert [what for what, _ in fake.OPENED] == ["show", "play"]
     w.all.click(), wait(50)
-    assert not s.songs and "Undo" in w.answer.button.text()
+    assert not s.songs and w.action.text() == "Undo" and w.tape.number == ""
     press(w, K.Key_Z, CTRL), wait(300)
-    assert len(s.songs) == 3, "Ctrl+Z brings them back"
+    assert len(s.songs) == 3 and not w.action.isVisible(), "Ctrl+Z brings them back"
     w.grab().save(f"window-{qt.platformName()}.png")
 
 
@@ -152,11 +177,19 @@ def keyboard():
         press(w, key), trail.append(here())
     assert trail == ["Cancel, Paper Boats", "Cancel, Night Bus Home", "Play, Sugar in the Gas Tank", "Play, Cold Pizza, Warm Heart", "Cancel, Paper Boats", "YouTube link"], trail
     press(w, K.Key_Down), press(w, K.Key_Tab)
-    assert "Boats" not in here() and "Bus" not in here(), "all the songs are one stop for Tab"
+    assert here() == "More, Paper Boats", "the dots come after the button"
+    press(w, K.Key_Tab)
+    assert here() == "YouTube link", "and that was all of the songs: " + here()
     w.box.setFocus(), press(w, K.Key_Down), press(w, K.Key_Return), wait(100)
     assert a.state == "cancelled" and b.state == "waiting" and "Paper Boats" in here(), here()
     press(w, K.Key_Return, times=2), wait(50)
     assert b.state == "waiting", "pressing it again doesn't hit the next song"
+    press(w, K.Key_Right)
+    assert here() == "More, Paper Boats"
+    press(w, K.Key_Return), wait(50)
+    assert QApplication.activePopupWidget(), "the dots open the menu"
+    QApplication.activePopupWidget().close(), press(w, K.Key_Left)
+    assert "again, Paper Boats" in here(), here()
     w.focus(c), press(w, K.Key_Delete), wait(300)
     assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here(), here()
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
@@ -213,6 +246,10 @@ def mouse():
     row = w.rows[s.songs[3]]
     QTest.mouseDClick(row, LEFT, pos=QPoint(200, 20))
     assert fake.OPENED == [("play", s.songs[3].path)], "a double click on a song plays it"
+    QTest.mouseClick(row.more, LEFT), wait(50)
+    menu = QApplication.activePopupWidget()
+    assert menu and len(menu.actions()) > 4, "the dots open the menu"
+    menu.close()
 
 
 def finger():
@@ -249,16 +286,56 @@ def closing():
     assert has_keyboard(w) in (w.question.stay, w.question.stop)
     press(w, K.Key_Escape), wait(200)
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
-    w.resize(700, 500), wait(200)
+    w.resize(700, w.height()), wait(500)
+    assert w.height() > 500, "as high as its songs"
     w.close(), wait(100), w.question.stop.click(), wait(100)
     assert not w.isVisible()
     w, s = opened(settings=settings)
-    assert abs(w.width() - 700) < 4 and abs(w.height() - 500) < 4, w.size()
-    w.close()
+    assert abs(w.width() - 700) < 4 and w.height() == look.tall(window.OPEN), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
+    put(s, song(s, 1, "saved")), wait(400)
+    assert w.height() == look.tall(window.OPEN + window.ROW) + window.END, "and it still gets higher by itself"
+    w.resize(700, 540), wait(300), w.close()
     assert not w.isVisible(), "nothing to lose, so it doesn't ask"
-    settings.write_text('{"window": "nonsense"}')
+    w, s = opened(settings=settings)
+    assert abs(w.height() - 540) < 4, "who made it that high gets it like that"
+    w.close(), settings.write_text('{"window": "nonsense"}')
     w, s = opened(settings=settings)
     assert w.isVisible() and w.width() > 400
+
+
+def heights():
+    """It's as high as its songs need, never higher than the screen has room for, and it leaves a size alone that somebody chose."""
+    w, s = opened()
+    low, row = look.tall(window.OPEN), look.tall(window.ROW)
+    assert w.height() == low
+    first, = put(s, song(s, 0, "saved"))
+    wait(400)
+    assert w.height() == low + row + window.END
+    put(s, *[song(s, i, "saved") for i in range(1, 3)]), wait(400)
+    assert w.height() == low + 3 * row + window.END
+    s.remove(first), wait(400)
+    assert w.height() == low + 2 * row + window.END
+    put(s, *[song(s, i, "saved") for i in range(3, 60)]), wait(400)
+    tall = w.height()
+    assert low + 3 * row < tall <= w.screen().availableGeometry().height() and w.frameGeometry().bottom() <= w.screen().availableGeometry().bottom()
+    assert (tall - low - window.END) % row == 0, "only whole songs"
+    s.clear(), wait(400)
+    assert w.height() == low
+    w.resize(w.width(), 470), wait(300)
+    put(s, *[song(s, i, "saved") for i in range(60, 70)]), wait(400)
+    assert w.height() == 470
+    w.resize(w.minimumSize()), wait(300)
+    assert w.list.height() >= row and in_sight(w.list.rows[0]).height() == row, "one whole song fits in the smallest window"
+
+
+def failed_in_sight():
+    """After a long list, the first song that didn't work is where you look."""
+    w, s = opened()
+    songs = put(s, *[song(s, i, "saved") for i in range(30)], song(s, 30, problem="private"), *[song(s, i, "saved") for i in range(31, 59)], song(s, 59, "working", "converting", 1.0))
+    wait(500), fake.change(s, songs[-1], state="saved", step="", path=s.folder / "x.mp3"), wait(700)
+    r = in_sight(w.rows[songs[30]])
+    assert r.height() == look.tall(window.ROW), f"it's at {r}"
+    assert w.says.text == "59 songs are saved, 1 didn't work."
 
 
 def small_and_big():
@@ -267,8 +344,8 @@ def small_and_big():
         look.BIGGER = bigger
         qt.setFont(look.font(13))
         w, s = opened()
-        few(s), s.say("YouTube wants a break. Next try at 7:05 PM. Turning off a VPN can help.", bad=True, action="Try now", do=lambda: None)
-        board.setText(link(9)), w.look_at_clipboard()
+        few(s), board.setText(link(9)), w.look_at_clipboard()
+        s.say("YouTube wants a break. Next try at 7:05 PM. Turning off a VPN can help.", bad=True, action="Try now", do=lambda: None)
         w.resize(w.minimumSize()), wait(300)
         seen = [b for b in buttons(w) if not getattr(b, "song", None)]
         cut = [name(b) for b in seen if in_sight(b) != QRect(b.mapTo(w, QPoint()), b.size()) or b.width() < b.sizeHint().width() - 1]
@@ -310,6 +387,7 @@ def no_old_pixels():
     def same(after):
         wait(1100)
         ratio = w.devicePixelRatioF()
+        w.box.setFocus(), wait(30), w.go.setFocus(), wait(30)  # no blinking cursor
         now, fresh = w.backingStore().paintDevice().copy(0, 0, round(w.width() * ratio), round(w.height() * ratio)), w.grab().toImage()
         spots = [(x, y) for x in range(0, now.width(), 2) for y in range(0, now.height(), 2)]
         old = [p for p in spots if now.pixel(*p) != fresh.pixel(*p)]
@@ -340,7 +418,66 @@ def many_songs():
     assert came < 5 and told < .02 and not w.rows
 
 
-PARTS = links, songs_come_in, keyboard, every_button, mouse, finger, closing, small_and_big, day_and_night, no_old_pixels, many_songs
+def anything(seconds=12):
+    """Everything in any order, also in the middle of a motion. Each time the window comes to rest, everything has to be where it belongs."""
+    seed = int(os.environ.get("SEED", time.time_ns() // 1000 % 1_000_000))
+    r, n, done, end = random.Random(seed), [0], [], time.monotonic() + seconds
+    window.Question.answer_stop = window.Question.answer_stay  # or it's over as soon as Enter comes at the wrong moment
+    w, s = opened(live=True, speed=8)
+    list_, bar, high = w.list, w.list.verticalScrollBar(), look.tall(window.ROW)
+
+    class Mouse:
+        at = QPoint(-50, -50)
+        pos = classmethod(lambda cls: cls.at)
+    window.QCursor = Mouse
+
+    def mouse(over):
+        Mouse.at = w.mapToGlobal(QPoint(200 if over else -50, list_.y() + 20))
+        over or qt.sendEvent(list_, QEvent(QEvent.Type.Leave))
+
+    def paste(many=1, what="https://youtu.be/song{:07d}"):
+        n[0] += many
+        w.paste(" ".join(what.format(n[0] + i) for i in range(many)))
+
+    def key():
+        press(w, r.choice([K.Key_Tab, K.Key_Backtab, K.Key_Down, K.Key_Up, K.Key_Right, K.Key_End, K.Key_Home, K.Key_PageDown, K.Key_Delete, K.Key_Return, K.Key_Escape]))
+        if menu := QApplication.activePopupWidget():
+            menu.close()
+    things = {
+        "paste": (6, paste), "several": (3, lambda: paste(r.randint(2, 5))), "playlist": (2, lambda: paste(what="https://www.youtube.com/playlist?list=PLabcdef{:04d}")),
+        "wrong link": (1, lambda: w.paste("https://vimeo.com/1")), "copied": (1, lambda: (board.setText(link(r.randint(500, 999))), w.look_at_clipboard())), "key": (8, key),
+        "scroll": (2, lambda: (bar.setValue(r.randint(0, bar.maximum())), list_.touched())), "close": (1, lambda: s.totals().busy and w.close()),
+        "cancel": (2, lambda: s.songs and s.cancel(r.choice(s.songs))), "remove": (2, lambda: s.songs and s.remove(r.choice(s.songs))),
+        "cancel all": (1, s.cancel_all), "clear": (2, s.clear), "undo": (2, lambda: s.answer and s.answer.action == "Undo" and w.act()),
+        "mouse over the songs": (2, lambda: mouse(True)), "mouse away": (1, lambda: mouse(False)), "full screen": (1, w.showMaximized), "back": (2, w.showNormal),
+        "sized": (1, lambda: w.resize(r.choice((520, 700, 1000)), r.choice((260, 300, 420, 700)))), "sized back": (3, lambda: list_.moving or w.resize(600, w.ours)),
+        "dark or light": (1, lambda: qt.styleHints().setColorScheme(r.choice((Qt.ColorScheme.Dark, Qt.ColorScheme.Light)))),
+    }
+    while time.monotonic() < end:
+        for _ in range(r.randint(1, 7)):
+            done += r.choices(list(things), [often for often, _ in things.values()])
+            things[done[-1]][1]()
+            wait(r.choice((0, 0, 10, 40, 90, 200)))
+        until(lambda: not list_.moving and not w.soon.isActive())
+        qt.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # what's left of the songs that went
+        rows, has = list_.rows, QApplication.focusWidget()
+        right = {
+            "the rows are the songs": [row.song for row in rows] == s.songs and set(w.rows) == set(s.songs),
+            "nothing is left of the others": len(list_.body.findChildren(Row)) == len(rows),
+            "each row is in its place": all(row.y() == i * high and row.width() == list_.width() for i, row in enumerate(rows)),
+            "it's as high as it should be": not w.is_ours() or list_.late or w.height() == w.height_for(len(rows)),
+            "the songs are right under the cassette": list_.geometry() == QRect(w.left, w.top + w.face, w.column, w.height() - w.top - w.face),
+            "and they scroll as far": bar.maximum() == max(0, list_.length(list_.height()) - list_.height()),
+            "something has the keyboard": bool(has and has.isVisible()) and (w.question.isHidden() or w.question.isAncestorOf(has)),
+            "the tape is right": not s.totals(s.batch).busy or w.tape.loop.wanted != bool(s.hold),
+        }
+        no = [what for what, yes in right.items() if not yes]
+        assert not no and not inside, f"seed {seed}, not true: {no}. After {done[-9:]}"
+    qt.styleHints().unsetColorScheme()
+    print(f"  {len(done)} things in any order with {n[0]} links")
+
+
+PARTS = links, last_time, songs_come_in, keyboard, every_button, mouse, finger, closing, heights, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:
@@ -354,8 +491,8 @@ for part in PARTS:
         wrong.append(part.__name__)
     if len(inside) > before:
         wrong.append(f"{part.__name__} (inside)")
-    for window in qt.topLevelWidgets():
-        window.hide(), window.deleteLater()
+    for old in qt.topLevelWidgets():
+        old.hide(), old.deleteLater()
     wait(20)
     print(f"{part.__name__.replace('_', ' ')}: {'WRONG' if any(name.startswith(part.__name__) for name in wrong) else 'ok'} ({time.monotonic() - began:.1f} s)", flush=True)
 print("the window: " + ("WRONG: " + ", ".join(wrong) if wrong else "all good"))

@@ -1,118 +1,52 @@
-"""Tapelift's window: the three stripes of the label, at work.
+"""Tapelift's window: a cassette.
 
-Two songs download at once and there is one list. So orange and yellow each carry a song, and blue speaks for the whole list. A stripe with
-something to carry is open, the others are thin lines. A song sits in its stripe while it's being made. When it's done the stripe closes and
-leaves it behind in the list: nothing is shown twice, and what's below stays where it is.
-
-A song that's alone gets all three, one for each of its lines: they're as big as in the empty window, so nothing moves when it starts. When
-it's saved the tape lifts off, and the song stays. A song that was offered in the link box is lifted from there into its stripe.
+What's printed on its label stays where it is: the line for a link, the blue button, and the tape, which shows how far all the songs are. The songs
+come out from under it like the card in its case, a row each, always equally high. The window is as high as they need, up to most of the screen, for
+as long as nobody sizes it by hand. In a bigger window the cassette keeps its shape.
 """
-import heapq
 import math
 import time
-from collections import namedtuple
 
-from PySide6.QtCore import QByteArray, QEvent, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QCursor, QFontMetricsF, QKeySequence, QLinearGradient, QPainter, QPalette
-from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QLabel, QMenu, QMenuBar, QScrollArea, QScroller, QScrollerProperties, QToolTip, QWidget
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QAction, QCursor, QKeySequence, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMenu, QMenuBar, QScrollArea, QScroller, QWidget
 
 import look
 import songs as engine
 import system
-from look import C, high_of, tall, wide_of
+from look import C, name_lines, sentence_lines, tall, wide_of
 
-# How high things are: a stripe with nothing to carry, one with a song, blue with its words, a song in the list, its picture, the link box.
-# A stripe opens by exactly one row. All of it, and everything in tall(), grows when Windows is set to bigger text.
-Sizes = namedtuple("Sizes", "thin song blue row cover box")
-ROOMY, LOW = Sizes(8, 72, 40, 64, 48, 52), Sizes(4, 40, 32, 48, 36, 44)
-# What glides: where the flag starts, how high its stripes are, how big a song that's alone is, and how far its lines are apart (both 0 to 1).
-Places = namedtuple("Places", "top orange yellow blue big spread")
-INK, WHITE = QColor("#14161f"), QColor("#ffffff")
-WORDS = INK, INK, WHITE  # what's written on the three colors, by day and by night
-SOFT = 0.88  # how strong an artist's name is on a stripe (4.5 to 1)
-EMPTY = "peach", "butter", "sky"  # the part of a stripe that's still to come
-FRONT = QColor("#d23f00"), QColor("#c98d00"), QColor("#1430c4")  # where a color ends: yellow on white needs an edge
-LEFT, WRAP = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute, Qt.TextFlag.TextWordWrap
-MIDDLE = LEFT | Qt.AlignmentFlag.AlignVCenter
+WIDE, NARROW, MOST = 600, 520, 752  # how wide the window opens, how narrow it can get, and how wide the cassette gets in a bigger one
+OPEN, FOLDED = 292, 188  # how high the cassette is, and how flat it folds in a low window
+ROW, END = 64, 8  # how high a song is, and the end of the card under the last one
+COVER = 48
 BY_KEY, BY_ITSELF = Qt.FocusReason.TabFocusReason, Qt.FocusReason.OtherFocusReason
+# All of these, and everything in tall(), grow when Windows is set to bigger text.
 
 
-def between(a, b, t):
-    """From a to b. Works for numbers, rects, and lists of those."""
-    if isinstance(a, QRectF):
-        return QRectF(*between(a.getRect(), b.getRect(), t))
-    if isinstance(a, tuple):
-        return tuple(between(x, y, t) for x, y in zip(a, b))
-    return a + (b - a) * t
+def brush(widget):
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    return p
 
 
-# ---------- a song, drawn the same way in its stripe, in the list and in the link box ----------
-def row_places(r, size, song, line, sign=False):
-    """Where a song's parts go in a row, and their size: picture, name, artist, and below that what's happening.
-    In a stripe of a low window it's all on one line."""
-    spot = QRectF(r.left(), r.center().y() - size / 2, size, size)
-    x, room, name = spot.right() + 12, r.width() - size - 12, " ".join(song.name.split())
-    if r.height() < tall(44):
-        below = wide_of(line, 13) + 1
-        used = min(room - below - 12, wide_of(name, 14, 600) + 1 if name else 120)
-        return (spot, size), (QRectF(x, r.top(), used, r.height()), 14), (QRectF(x + used, r.top(), 0, r.height()), 14), (QRectF(x + used + 12, r.top(), below, r.height()), 13)
-    one, two = tall(24) - 2, max(tall(20) - 2, high_of(line, 13, 500, room - (22 if sign else 0)))
-    y, used = r.center().y() - (one + two) / 2, min(room, wide_of(name, 15, 600) + 8)
-    artist = QRectF(x + used, y, room - used if name and room - used > 60 else 0, one)
-    return (spot, size), (QRectF(x, y, room, one), 15), (artist, 15), (QRectF(x, y + one, room, two), 13)
+def stack(p, r, lines, digits=False):
+    """Lines under each other, in the middle of r. Each is (text, pixels, weight, color, how high)."""
+    y = r.center().y() - sum(line[4] for line in lines) / 2
+    for text, pixels, weight, color, high in lines:
+        look.one_line(p, QRectF(r.x(), y, r.width(), high), text, look.font(pixels, weight, digits=digits), color)
+        y += high
 
 
-def draw_song(p, places, song, picture, line, ink, soft, color, sign=None, pale=False):
-    """`sign` is the ground under the line if that's bad news: then it gets a sign. Returns True if the name was cut."""
-    (spot, _), (name, px), (artist, artist_px), (below, line_px) = places
-    if not picture:
-        look.no_cover(p, spot, INK if ink is WHITE else ink)  # dark on blue too: with one song it goes over all three stripes
-    elif seen(p, spot):
-        strong = p.opacity()
-        p.setOpacity(strong * (0.4 if pale else 1))
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawPixmap(spot, picture, QRectF(picture.rect()))
+def draw_cover(p, widget, thing, spot, strong=1.0):
+    """The picture of a song or an offer, or a small cassette until it's here."""
+    picture = look.cover(thing.cover, spot.width(), spot.height(), 4, widget.devicePixelRatioF())
+    if picture:
         p.setOpacity(strong)
-    draw_line(p, below, line_px, line, color, sign)
-    if not song.name:
-        look.no_name(p, artist, artist_px, ink)
-        return look.no_name(p, name, px, ink)
-    draw_text(p, artist, artist_px, 500, song.artist, soft)
-    draw_text(p, name, px, 700 if px > 20 else 600, song.name, ink)
-    return wide_of(" ".join(song.name.split()), math.ceil(px), 700 if px > 20 else 600) > name.width()
-
-
-def crossing(soft, t):
-    """The artist's color on the way from beside the name to below it: not through the name."""
-    return look.shade(soft, soft.alphaF() * (max(0, 1 - 8 * t) if t < 0.5 else (2 * t - 1) ** 2))
-
-
-def seen(p, r):
-    """If any of it is in the part that's being painted. Words outside would cost the most."""
-    return not p.hasClipping() or r.intersects(p.clipBoundingRect())
-
-
-def draw_text(p, r, px, weight, text, color):
-    """One line in any size, also 15.3: so it can grow."""
-    if text and r.width() > 0 and seen(p, r):
-        k = px / math.ceil(px)
-        p.save(), p.translate(r.topLeft()), p.scale(k, k)
-        look.one_line(p, QRectF(0, 0, r.width() / k, r.height() / k), text, look.font(math.ceil(px), weight), color)
-        p.restore()
-
-
-def draw_line(p, r, px, text, color, sign=None):
-    """Words that say what's happening: they're never cut, they wrap."""
-    if not seen(p, r):
-        return
-    k, whole, weight = px / math.ceil(px), math.ceil(px), 600 if px > 13 else 500
-    if sign:  # in front of the first line
-        r = r.adjusted(22, 0, 0, 0)
-        look.warning(p, r.left() - 22, r.center().y() - (high_of(text, whole, weight, r.width()) - high_of("", whole, weight, 99)) / 2, color, sign)
-    p.save(), p.translate(r.topLeft()), p.scale(k, k)
-    p.setFont(look.font(whole, weight)), p.setPen(color)
-    p.drawText(QRectF(0, 0, r.width() / k, r.height() / k), int(MIDDLE | WRAP), text)
-    p.restore()
+        p.drawPixmap(spot.topLeft(), picture)
+        p.setOpacity(1)
+    else:
+        look.no_cover(p, spot, C["ink"])
 
 
 def briefly(songs, song):
@@ -120,184 +54,330 @@ def briefly(songs, song):
     return "Downloading" if song.state == "working" and song.step == "downloading" and not song.slow else songs.says(song)
 
 
-class SongButton(look.Button):
-    """The one thing to do with a song, and the keys that work on it."""
+# ---------- the label ----------
+class Line(look.LinkBox):
+    """The line on the label. While it's empty it says what to do, or shows the song whose link was just copied."""
+    FRONT = 6  # the cursor of an empty line blinks here, in front of the big words
 
-    def __init__(self, parent, window, kind="words"):
-        super().__init__(parent, does=self.act, kind=kind)
-        self.window_, self.song = window, None
+    def __init__(self, window):
+        super().__init__(window, window.paste)
+        self.window_, self.offer = window, None
+        self.setFrame(False), self.setFont(look.font(16))
+        self.textChanged.connect(self.place_text), self.place_text()
+        clear = QPalette()
+        clear.setColor(QPalette.ColorRole.Base, Qt.GlobalColor.transparent)
+        self.setPalette(clear)
 
-    def about(self, song):
-        key, words = self.window_.songs.actions(song)[0]
-        self.song, self.icon, self.color = song, "play" if key == "play" else "", "faded" if song.state in ("waiting", "cancelled") else "link"
-        self.mean((song, key), words, f"{words}, {song.spoken}")
-        says = briefly(self.window_.songs, song)
-        if says != self.accessibleDescription():
-            self.setAccessibleDescription(says)
+    def place_text(self, text=""):
+        """What's typed starts where the line under it starts. Qt has 2 pixels of its own on the left."""
+        self.setTextMargins((self.FRONT - 2) * bool(text), 0, 0, 4)
+
+    def tell(self, offer):
+        """What's offered on it, or nothing."""
+        self.offer = offer
+        self.setAccessibleDescription(f"{offer.says}{': ' + offer.name if offer.name else ''}. Press Enter: {offer.yes}." if offer else "A song or a whole playlist")
+        if not offer:
+            self.setToolTip("")
         self.update()
 
-    def act(self):
-        self.window_.songs.act(self.meaning[1], self.song)
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p, r, over = brush(self), QRectF(self.rect()).adjusted(self.FRONT, 0, 0, -4), self.window_.over
+        look.card(p, self, QRectF(self.FRONT, self.height() - 2, r.width(), 2), 0, C["ring" if self.hasFocus() or over else "edge"])
+        if over or self.offer:
+            p.fillRect(QRectF(0, 0, self.width(), r.height()), C["paper"])  # no cursor now
+        if self.offer and not over:
+            self.paint_offer(p, r)
+        elif over or not self.text():
+            words = "Drop the link here" if over else "Paste a YouTube link"
+            p.setFont(look.font(look.fitting(words, 30, r.width()), wide=True)), p.setPen(C["ink"])
+            p.drawText(r.adjusted(-1, 0, 4, 0), Qt.AlignmentFlag.AlignVCenter, words)
+
+    def paint_offer(self, p, r):
+        offer, size, cut = self.offer, tall(40), False
+        if offer.vid:
+            spot = QRectF(r.x(), r.center().y() - size / 2, size, size)
+            draw_cover(p, self, offer, spot)
+            r.setLeft(spot.right() + 12)
+        name = offer.name if offer.vid else offer.says
+        big = 20 if wide_of(name, 20, 700) <= r.width() else 16
+        if name:
+            lines, cut = name_lines(name, big, 700, int(r.width()))
+            lines = [(line, big, 700, C["ink"], tall(24 if big == 20 else 20)) for line in lines]
+            if len(lines) == 1 and offer.artist:
+                lines.append((offer.artist, 13, 500, C["faded"], tall(20)))
+            stack(p, r, lines)
+        else:
+            look.no_name(p, r.adjusted(0, 0, 0, -tall(20)), 15, C["ink"]), look.no_name(p, QRectF(r.x(), r.center().y(), tall(80), tall(20)), 12, C["ink"])
+        self.setToolTip(f"{offer.name}\n{offer.artist}".strip() if cut else "")
+
+
+class Says(QWidget):
+    """What there is to say, right under the line. There's always room for two lines, so nothing moves when it changes."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.what = self.text, self.sign, self.strong, self.more, self.tint = "", "", False, "", "faded"
+
+    def tell(self, *what):
+        """The words, the sign before them ("good", "bad" or none), if they're what it's all about, and maybe a second line with its color."""
+        if what != self.what:
+            self.what = self.text, self.sign, self.strong, self.more, self.tint = what
+            self.setAccessibleName(" ".join(filter(None, (self.text, self.more))))
+            self.update()
+
+    def paintEvent(self, _):
+        p, r, color = brush(self), QRectF(self.rect()), C[self.sign or ("ink" if self.strong else "faded")]
+        if self.sign:
+            r.setLeft(22)
+        pixels, weight = (15, 600) if self.strong else (14, 500)
+        words = sentence_lines(self.text, pixels, weight, int(r.width()))
+        high = min(tall(20 if len(words) == 1 else 18), r.height() / len(words))
+        lines = [(line, pixels, weight, color, high) for line in words]
+        if self.more and len(lines) == 1:
+            lines.append((self.more, 13, 500, C[self.tint], tall(18)))
+        stack(p, r, lines)
+        if self.sign:
+            look.sign(p, self.sign, 0, r.center().y() - sum(line[4] for line in lines) / 2 + high / 2, color, C["paper"])
+
+
+class Tape(QWidget):
+    """The stripes, and in the middle of them the cassette's own window: how far all the songs are. The tape gets longer, the number stands beside
+    its end, and the reels turn while something comes in."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.number, self.turned, self.seen, self.phase = "", [0.0, 24.0], 0.0, 0.0
+        self.at = look.Slide(self, self.wind, ms=450)
+        self.side = look.Slide(self, lambda _: self.update(), ms=300)  # the number is on the right of the tape's end, and from half way on the left
+        self.loop = look.Loop(self, self.turn, ms=4000)
+
+    def tell(self, part, number, moving):
+        if number != self.number:
+            self.number = number
+            self.setAccessibleName(f"{number} done" if number else "")
+            self.update()
+        if part != self.at.aim:
+            self.at.to(part)
+        if moving != self.loop.wanted:
+            self.loop.run(moving)
+            self.update()
+
+    def spin(self, mm):
+        """So many millimeters of tape go from the right reel to the left one. The fuller a reel is, the slower it turns."""
+        for i, full in enumerate((self.seen, 1 - self.seen)):
+            self.turned[i] += math.degrees(mm / math.sqrt(64 + full * 377))
+
+    def wind(self, at):
+        self.spin(150 * (at - self.seen))
+        if (at > 0.5) != (self.seen > 0.5):
+            self.side.to(float(at > 0.5))
+        self.seen = at
+        self.update()
+
+    def turn(self, phase):
+        self.spin(47.6 * 4 * ((phase - self.phase) % 1))
+        self.phase = phase
+        for reel in self.reels():
+            r = 24 * self.height() / 80
+            self.update(QRectF(reel.x() - r, reel.y() - r, 2 * r, 2 * r).toAlignedRect())
+
+    def glass(self):
+        h = self.height()
+        return QRectF((self.width() - 3.8 * h) / 2, 0, 3.8 * h, h)
+
+    def reels(self):
+        g, r = self.glass(), self.height() / 2
+        return QPointF(g.left() + r, g.center().y()), QPointF(g.right() - r, g.center().y())
+
+    def paintEvent(self, _):
+        p, w, h = brush(self), self.width(), self.height()
+        k, stripe = h / 80, round(h / 20) * 4
+        y = (h - 3 * stripe) // 2
+        for i, color in enumerate(look.STRIPES):  # each one down to the end, so there's never a gap between them
+            look.card(p, self, QRectF(0, y + i * stripe, w, (3 - i) * stripe), 0, color)
+        look.card(p, self, self.glass(), h / 2, C["case"])
+        left, right = self.reels()
+        view = QRectF(left.x() + 34 * k, left.y() - 20 * k, right.x() - left.x() - 68 * k, 40 * k)
+        shape = QPainterPath()
+        shape.addRoundedRect(view, 4 * k, 4 * k)
+        p.fillPath(shape, C["no tape"])
+        far = 34 * k + view.width() * (0.07 + 0.95 * self.seen)  # a bit of it is there from the start, and in the end it's all there
+        p.save(), p.setClipPath(shape)
+        p.setPen(QPen(C["progress"], 3 * k) if self.loop.wanted else Qt.PenStyle.NoPen), p.setBrush(C["tape"])
+        p.drawEllipse(left, far, far)
+        p.restore()
+        for at, turned in (left, self.turned[0]), (right, self.turned[1]):
+            p.save(), p.translate(at), p.rotate(turned), p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(C["hub"]), p.drawEllipse(QPointF(), 23 * k, 23 * k)
+            p.setBrush(C["case"]), p.drawEllipse(QPointF(), 14 * k, 14 * k)
+            p.setBrush(C["hub"])
+            for _ in range(6):
+                p.drawRect(QRectF(-2.2 * k, -15 * k, 4.4 * k, 6 * k)), p.rotate(60)
+            p.restore()
+        if self.number:
+            end, side, pixels = left.x() + far, self.side.now, 15 if k > 0.7 * look.BIGGER else 13
+            x = ((end + view.right()) * (1 - side) + (view.left() + end) * side) / 2  # in the middle of the longer part
+            if wide_of(self.number, pixels, 700) + 6 > max(end - view.left(), view.right() - end):  # or of both
+                x = view.center().x()
+            p.setFont(look.font(pixels, 700, digits=True)), p.setPen(C["hub"])
+            p.drawText(QRectF(round(x) - w, view.y(), 2 * w, view.height()), Qt.AlignmentFlag.AlignCenter, self.number)
+
+
+class Folder(QWidget):
+    """Where songs go. The whole path is in the tooltip."""
+    text = ""
+
+    def tell(self, name, path):
+        self.text = f"Saves to {name}"
+        self.setAccessibleName(f"{self.text}, {path}"), self.setToolTip(path)
+        self.update()
+
+    def paintEvent(self, _):
+        look.one_line(brush(self), QRectF(self.rect()), self.text, look.font(13), C["on blue" if self.window().over else "case text"])
+
+
+# ---------- the songs ----------
+class SongButton(look.Button):
+    """A button in a song's row, and the keys that work on that song."""
+
+    def __init__(self, row, does):
+        super().__init__(row, does=does, kind="pill")
+        self.row, self.song = row, row.song
 
     def focusInEvent(self, e):
         super().focusInEvent(e)
-        self.window_.last = self.song
+        self.row.window_.last = self.song
+        self.row.update()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.row.update()
 
     def keyPressEvent(self, e):
-        self.window_.key_on(self.song, e) or super().keyPressEvent(e)
+        self.row.window_.key_on(self, e) or super().keyPressEvent(e)
 
-    def contextMenuEvent(self, e):
-        self.window_.menu(self.song, None if e.reason() == e.Reason.Keyboard else e.globalPos())
+    def mousePressEvent(self, e):
+        if not self.row.window_.list.moving:  # or else it was meant for the song that was here before
+            super().mousePressEvent(e)
 
 
 class Row(QWidget):
-    """One song. In the list it's this widget. While it sits in a stripe, the stripe asks it to draw itself there."""
+    """One song. However long its name is and whatever happens to it, it's as high as the others: three lines are the most it has."""
 
     def __init__(self, window, song):
         super().__init__(window.list.body)
-        self.window_, self.song = window, song
-        self.at, self.high = None, 0  # its place and height in the list. No place: it's new
-        self.glow, self.fade, self.tint, self.pictures, self.made_for, self.pressed = 0.0, None, "", {}, None, None
-        self.button = SongButton(self, window)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.hide(), self.news()
+        self.window_, self.song, self.state, self.glow, self.pressed = window, song, "", 0.0, None
+        self.slide = self.fade = None  # how far it is, and how it lights up: made when they're needed
+        self.button, self.more = SongButton(self, self.act), SongButton(self, lambda: window.menu(song, self.more))
+        self.more.setToolTip("More"), self.more.mean("more", "", f"More, {song.spoken}", "more")
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent), self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.resize(window.list.width(), tall(ROW))
+        self.news()
+
+    def act(self):
+        self.window_.songs.act(self.button.meaning, self.song)
 
     @property
-    def big(self):
-        """1.0 if it's alone. In between while it grows or shrinks."""
-        return self.window_.big if self.window_.alone is self else 0.0
-
-    def line(self):
-        """What's happening with it, and if that's bad. A song that's alone also says what the list has to say: it's all about this one."""
-        songs, note = self.window_.songs, self.window_.songs.line()
-        if self.big == 1 and note.text and (note.about in ("hold", "update") or note.about == "end" and self.song.state == "saved" and not self.song.lost):
-            return note.text.rstrip(".") if note.about == "end" else note.text, note.bad
-        return songs.says(self.song), self.song.state == "failed"
+    def narrow(self):
+        return self.width() < tall(560)
 
     def news(self):
         """Something about the song is different."""
-        song = self.song
-        self.button.about(song)
-        name = f"{song.spoken}, {briefly(self.window_.songs, song)}"
-        if name != self.accessibleName():
-            self.setAccessibleName(name)
-        self.place_button()
+        song, songs = self.song, self.window_.songs
+        key, words = songs.actions(song)[0]
+        self.button.quiet = song.state == "waiting"
+        self.button.mean(key, words, f"{words}, {song.spoken}", "" if self.narrow else key)
+        self.more.mean("more", "", f"More, {song.spoken}", "more")
+        says = briefly(songs, song)
+        if f"{song.spoken}, {says}" != self.accessibleName():
+            self.setAccessibleName(f"{song.spoken}, {says}"), self.button.setAccessibleDescription(says)
+        if song.state == "working":
+            self.slide = self.slide or look.Slide(self, lambda _: self.update(self.rule()), song.fraction)
+            self.slide.to(song.fraction)
+        if song.state != self.state:
+            if (self.state, song.state) == ("working", "saved"):
+                self.shine()
+            self.state = song.state
+            self.setCursor(Qt.CursorShape.OpenHandCursor if key == "play" else Qt.CursorShape.ArrowCursor)
+            self.window_.list.state_changed()
+        self.place_buttons()
         self.update()
 
-    def shine(self, tint):
-        """For a moment, in the color of the stripe it was in: in a long list that shows where it went."""
-        self.tint, self.fade = tint, self.fade or look.Slide(self, self.set_glow, ms=900)
+    def shine(self):
+        """Lights up for a moment: it's done, or it's the one that was there already."""
+        self.fade = self.fade or look.Slide(self, self.set_glow, ms=900)
         self.fade.jump(1.0), self.fade.to(0.0)
 
     def set_glow(self, value):
         self.glow = value
         self.update()
 
-    # ---------- how it looks, in a stripe and in the list ----------
-    def places(self, r, middle):
-        """Where its parts are: as a row in r, or big around `middle` if it's alone, or on their way from one to the other."""
-        big, (line, bad) = self.big, self.line()
-        row = row_places(r, self.window_.sizes.cover if r.height() >= tall(44) else tall(28), self.song, line, bad)
-        return between(row, self.alone_places(r.right(), middle), big) if big else row
-
-    def draw(self, p, r, middle, ground, ink, soft, color, pale=False):
-        """Returns True if its name was cut."""
-        if self.window_.lift.row is self:  # it isn't here yet
-            return False
-        places, (line, bad) = self.places(r, middle), self.line()
-        picture = self.picture(self.window_.picture if self.big else round(places[0][1]))
-        return draw_song(p, places, self.song, picture, line, ink, crossing(soft, self.big), color, ground if bad else None, pale)
-
-    def alone_places(self, right, middle):
-        """Each of its lines has a stripe to itself. When those lift off, the lines come together beside the picture."""
-        w, half, one, two, button = self.window_, self.window_.picture / 2, tall(36), tall(24), self.button.sizeHint()
-        x, room = w.left + w.picture + 28, w.wide - w.picture - 28
-
-        def place(together, apart, high, px, room):
-            return QRectF(x, middle + between(together, apart, w.spread) - high / 2, room, high), px
-        px = next((px for px in (28, 24) if wide_of(self.song.name, px, 700) <= room), 20)
-        name = place(one / 2 - half, -w.thick, one, px, room)
-        artist = place(one + two / 2 + 2 - half, 0, two, 18, right - x)
-        line = place(half - button.height() / 2, w.thick, 2 * half, 15, right - x)
-        if self.song not in w.seats:  # its button stands in front of it
-            line[0].setLeft(x + button.width() + 12)
-        return (QRectF(w.left, middle - half, w.picture, w.picture), w.picture), name, artist, line
-
-    def picture(self, size):
-        """Its cover. Made once for each size."""
-        dpr = self.window_.devicePixelRatioF()
-        if self.made_for != (dpr, self.song.cover):  # it just came, or the window is on another screen
-            self.made_for, self.pictures = (dpr, self.song.cover), {}
-        if size not in self.pictures:
-            self.pictures[size] = look.cover(self.song.cover, size, size, look.corner(size), dpr)
-            if size * dpr > 180:  # YouTube's small ones are 320 by 180
-                self.window_.songs.sharpen(self.song)
-        return self.pictures[size]
-
-    # ---------- in the list ----------
-    def times(self):
-        """Where its length stands, or the button for its menu while the mouse is on it."""
-        w, high = self.window_, tall(32)
-        if self.big:
-            return QRect(self.button.geometry().right() + 24 + wide_of(self.line()[0], 15, 600), self.button.geometry().center().y() + 1 - high // 2, tall(64), high)
-        right = min(w.left + w.wide - tall(80), self.button.x() - 4)
-        return QRect(right - tall(56), (self.height() - high) // 2, tall(56), high)
-
-    def words(self):
-        """Up to where its words go. A problem gets the room of the length too."""
-        if self.big:
-            return self.window_.left + self.window_.wide
-        return (self.times().left() if self.shows_length() else self.button.x()) - 8
-
-    def shows_length(self):
-        return self.window_.wide >= tall(480) and self.song.state not in ("failed", "cancelled")
-
-    def needs(self):
-        """How high it should be. Only a problem that takes more lines makes it higher."""
-        w, size = self.window_, self.window_.sizes
-        big = w.alone is self and w.goal.big
-        least = 3 * (w.thick - size.thin) if big else size.row
-        if self.song.state != "failed" or big:
-            return least
-        room = w.wide - self.button.sizeHint().width() - size.cover - 12 - 22 + 4
-        return max(least, 4 * math.ceil((high_of(self.song.note, 13, 500, room) + tall(24) - 2 + 16) / 4))
-
-    def place_button(self):
-        w, big = self.window_, self.big > 0.5
-        self.button.big, self.button.kind = big and w.thick >= tall(56), "line" if big else "words"
-        size = self.button.sizeHint()
-        x, y = w.left + w.wide + 12 - size.width(), (self.height() - size.height()) // 2  # its words end where the column ends
-        if big:
-            x, y = w.left + w.picture + 28, round(self.alone_places(0, w.middle)[3][0].center().y() - size.height() / 2)
-        self.button.setGeometry(x, y, size.width(), size.height())
-        self.button.seen = QRect(0, 0, 0, 1) if 0 < self.big < 1 else None  # it's back when it has arrived
+    def place_buttons(self):
+        x, high = self.width() - 8, self.height()
+        for button in self.more, self.button:
+            size = button.sizeHint()
+            x -= size.width()
+            button.setGeometry(x, (high - size.height()) // 2, size.width(), size.height())
 
     def resizeEvent(self, _):
-        self.place_button()
+        self.button.sign = "" if self.narrow else self.button.meaning
+        self.place_buttons()
+
+    def rule(self):
+        """The line under the song. While it's coming in, the line shows how far it is."""
+        return QRect(16, self.height() - 4, self.width() - 32, 4)
 
     def paintEvent(self, _):
-        p, song, w, over = QPainter(self), self.song, self.window_, self.window_.list.over is self
-        ground = self.rect().adjusted(-1, -1, 1, 1)  # at 125 % its edges lie between two pixels: both are its own
-        p.fillRect(ground, C["over" if over and not self.big else "paper"])
+        p, song, over = brush(self), self.song, self.underMouse()
+        all_, ground = self.rect().adjusted(-1, -1, 1, 1), C["held" if self.button.hasFocus() or self.more.hasFocus() else "over" if over else "paper"]
+        p.fillRect(all_, ground)  # at 125 % its edges lie between two pixels: both are its own
         if self.glow:
-            p.fillRect(ground, look.shade(C[self.tint], self.glow))
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.fillRect(all_, look.shade(look.STRIPES[1], self.glow * 0.5))
         quiet, bad = song.state in ("waiting", "cancelled") or song.lost, song.state == "failed"
-        r = QRectF(w.left, 0, self.words() - w.left, self.height())
-        color = C["bad" if bad else "good" if song.state == "saved" and not song.lost else "faded"]
-        cut = self.draw(p, r, w.middle, C["paper"], C["faded" if quiet else "ink"], C["faded"], color, quiet or bad)
-        self.setToolTip(f"{song.name}\n{song.artist}".strip() if cut else "")
-        if self.shows_length() and self.big in (0, 1) and not (over and w.list.more.isVisible()):
-            p.setFont(look.font(13 if not self.big else 15, digits=True)), p.setPen(C["faded"])
-            side = Qt.AlignmentFlag.AlignLeft if self.big else Qt.AlignmentFlag.AlignRight
-            p.drawText(self.times().adjusted(0, 0, -8, 0), side | Qt.AlignmentFlag.AlignVCenter, song.length)
+        size = tall(COVER)
+        draw_cover(p, self, song, QRectF(16, (self.height() - size) / 2, size, size), 0.4 if quiet or bad else 1)
+        r = QRectF(16 + size + 12, 0, self.button.x() + 4 - 12 - 16 - size - 12, self.height())
+        ink, color = C["faded" if quiet else "ink"], C["bad" if bad else "good" if song.state == "saved" and not song.lost else "faded"]
+        below = sentence_lines(self.window_.songs.says(song), 13, 500, int(r.width()) - 22 * bad)
+        names, cut = name_lines(song.name, 15, 500 if song.state == "waiting" else 600, int(r.width()), max(1, 3 - len(below)))
+        one, two = tall(20 if len(names) + len(below) == 2 else 18), tall(18 if len(names) + len(below) == 2 else 16)
+        y = r.center().y() - (one * len(names) + two * len(below)) / 2
+        name = QRectF(r.x(), y, r.width(), one * len(names))
+        if song.name:
+            stack(p, name, [(line, 15, 500 if song.state == "waiting" else 600, ink, one) for line in names])
+            used = wide_of(names[-1], 15, 500 if song.state == "waiting" else 600) + 8  # who made it stands behind it, if there's room
+            if song.artist and r.width() - used > tall(56):
+                cut |= look.one_line(p, QRectF(r.x() + used, name.bottom() - one, r.width() - used, one), song.artist, look.font(15), C["faded"])
+        else:
+            look.no_name(p, name, 15, C["ink"])
+        line = QRectF(r.x(), name.bottom(), r.width(), two * len(below))
+        if bad:
+            look.sign(p, "bad", r.x(), line.y() + two / 2, color, ground)
+            line.setLeft(r.x() + 22)
+        stack(p, line, [(text, 13, 500, color, two) for text in below], digits=True)
+        if song.length and not self.narrow and not bad and not song.lost and song.state != "cancelled":  # all in one column, whatever the buttons say
+            p.setFont(look.font(13, digits=True)), p.setPen(C["faded"])
+            p.drawText(QRectF(self.width() - tall(228), line.y(), tall(64), two), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, song.length)
+        tip = f"{song.name}\n{song.artist}".strip() if cut else ""
+        if tip != self.toolTip():
+            self.setToolTip(tip)
+        self.paint_rule(p, QRectF(self.rule()))
 
-    def enterEvent(self, _):
-        self.window_.list.point_at(self)
+    def paint_rule(self, p, r):
+        song, list_ = self.song, self.window_.list
+        if song.state != "working":
+            if list_.rows[-1:] != [self]:
+                look.card(p, self, r.adjusted(tall(COVER) + 12, 3, 0, 0), 0, C["rule"])
+            return
+        look.card(p, self, r, 2, C["track"])
+        look.card(p, self, QRectF(r.x(), r.y(), r.width() * (self.slide.now if self.slide else song.fraction), r.height()), 2, C["progress"])
+        if song.step != "downloading" and not look.CALM[0]:  # nothing to measure right now: a light goes over the line
+            long = r.width() / 5
+            p.setClipRect(r)
+            look.card(p, self, QRectF(r.x() - long + (r.width() + long) * list_.phase, r.y(), long, r.height()), 2, look.STRIPES[1] if song.step == "converting" else C["progress"])
 
-    def leaveEvent(self, _):
-        self.window_.list.point_at(None)
-
+    # with the mouse
     def mousePressEvent(self, e):
         finger = e.source() != Qt.MouseEventSource.MouseEventNotSynthesized  # that one scrolls
         self.pressed = e.position() if e.button() == Qt.MouseButton.LeftButton and not finger else None
@@ -306,478 +386,284 @@ class Row(QWidget):
     def mouseMoveEvent(self, e):
         if self.pressed and (e.position() - self.pressed).manhattanLength() >= QApplication.startDragDistance():
             self.pressed = None
-            look.drag_song(self, self.window_.songs, self.song, self.picture(self.window_.sizes.cover))
+            size = tall(COVER)
+            look.drag_song(self, self.window_.songs, self.song, look.cover(self.song.cover, size, size, 4, self.devicePixelRatioF()))
 
     def mouseDoubleClickEvent(self, _):
-        self.button.icon == "play" and self.button.click()
+        self.button.meaning == "play" and self.button.click()
 
     def contextMenuEvent(self, e):
-        self.window_.menu(self.song, e.globalPos())
+        self.window_.menu(self.song, None if e.reason() == e.Reason.Keyboard else e.globalPos())
+
+
+class Bar(look.Bar):
+    """The scroll bar. Songs out of sight that are being made or didn't work have a mark on it: that's how they're found among 150."""
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p, rows, high = brush(self), self.parent().rows, tall(ROW)
+        top, page = self.bar.value(), self.bar.pageStep()
+        for i, row in enumerate(rows):
+            if row.song.state in ("working", "failed") and not top < (i + 0.5) * high < top + page:
+                y = 4 + (self.height() - 8) * (i + 0.5) * high / max(1, page + self.bar.maximum())
+                look.card(p, self, QRectF(self.width() - 12, y - 2, 8, 4), 0, C["progress" if row.song.state == "working" else "bad"])
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        self.parent().touched()
 
 
 class List(QScrollArea):
-    """The songs that aren't in a stripe. Rows are put in place by hand: with a layout, Qt measures all of them again for every new one."""
+    """The card with the songs, under the cassette. When songs come or go, what's in sight glides from where it was to where it belongs."""
 
     def __init__(self, window):
         super().__init__(window)
-        self.window_, self.rows, self.moving, self.over, self.stale = window, [], [], None, True
-        self.bottom = self.total = 0  # where the flag ends, and how high all the songs are together
-        self.help = 2  # an empty list says how it works: 2. With a link on offer there's less to say: 1. And nothing when something is going on
+        self.window_, self.rows = window, []  # in the order of songs.songs
+        self.moves, self.gone = {}, []  # from where to where rows are gliding, and those that go away with them
+        self.follow = self.late = False  # keeps the song that's being made in sight. The window gets lower once the mouse has left the songs
+        self.hands_off = 0.0  # when the person last moved through the list
         self.setFrameShape(QFrame.Shape.NoFrame), self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff), self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.body, self.bar = QWidget(), look.Bar(self)
-        self.setWidget(self.body), self.body.setAutoFillBackground(False), self.body.setAccessibleName("Songs")
-        self.more = look.Button(self.body, does=self.show_more, color="faded", icon="dots")
-        self.more.setToolTip("More"), self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus), self.more.hide()  # the keyboard has its own key for this
-        self.verticalScrollBar().setSingleStep(24)
+        self.body, self.bar = QWidget(), Bar(self)
+        self.setWidget(self.body), self.body.setAutoFillBackground(False), self.body.setAccessibleName("Songs"), self.body.resize(0, 0)
         QScroller.grabGesture(self.viewport(), QScroller.ScrollerGestureType.TouchGesture)  # a finger scrolls. Without this it would drag a song out
-        self.glide = look.Slide(self, lambda y: self.verticalScrollBar().setValue(round(y)), ms=140)
+        QScroller.scroller(self.viewport()).stateChanged.connect(lambda _: self.touched())
+        self.slide = look.Slide(self, self.step, 1.0, ms=240)
+        self.roll = look.Slide(self, lambda y: self.verticalScrollBar().setValue(round(y)), ms=160)
+        self.phase, self.light = 0.0, look.Loop(self, self.shine, ms=1400)
 
-    def lay(self, glide, bottom, landing=(), to_top=False):
-        """Works out where every song belongs. What can be seen glides there, from where it was in the window or from its stripe.
-        `bottom` is where the flag is going to end."""
-        w, bar, before = self.window_, self.verticalScrollBar(), {}
-        if glide:
-            before = {row: (self.y() + row.y() - bar.value(), row.height()) for row in self.rows if -self.height() < row.y() - bar.value() < 2 * self.height()}
-        self.rows, self.bottom, self.total = [], bottom, 0
-        for song in w.songs.songs:
-            row = w.rows[song]
-            row.at = self.total
-            row.setVisible(song not in w.seats)
-            if song not in w.seats:
-                row.high = row.needs()
-                row.setGeometry(0, row.at, w.width(), row.high)
-                self.rows.append(row)
-                self.total += row.high
-        bar.setValue(0 if to_top else min(bar.value(), max(0, self.total - (w.height() - w.foot() - bottom))))
-        for row, place in landing:
-            if self.rows and row is self.rows[0] and not bar.value():  # right under its stripe: that closes and leaves it there
-                before[row] = place, row.high
-        self.moving = [(row, *before[row]) for row in self.rows if row in before]
-        for row, *_ in self.moving:
-            row.raise_()  # what's new is there already, and they slide off it
+    @property
+    def moving(self):
+        return self.slide.state() == look.Slide.State.Running
+
+    # ---------- songs come and go ----------
+    def places(self):
+        """Where every row is that can be seen now, in the window. Also in the middle of a motion."""
+        top = self.verticalScrollBar().value()
+        return {row: self.y() + row.y() - top for row in self.rows if top - row.height() < row.y() < top + self.height()}
+
+    def add(self, new, at):
+        seen = self.places()
+        self.take_rows()
+        for row in new:
+            row.lower(), row.show()
+        if at == 0:
+            self.follow = len(new) * tall(ROW) > self.window_.view(len(self.rows))
+        self.arrange(seen, len(new), self.at_work if self.follow else (lambda _: 0) if at == 0 else None)
+
+    def remove(self, gone):
+        seen = self.places()
+        self.take_rows()
+        self.gone += [row for row in gone if row in seen]
+        for row in gone:
+            row.lower() if row in seen else (row.hide(), row.deleteLater())
+        self.late = bool(self.rows) and self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+        self.arrange(seen, -len(gone))
+
+    def take_rows(self):
+        self.rows = [self.window_.rows[song] for song in self.window_.songs.songs if song in self.window_.rows]
+
+    def arrange(self, seen, more=0, aim=None):
+        """The rows are others now, `more` of them than before. `seen` says where they were, and `aim(height)` where to scroll to."""
+        window, high, bar, count = self.window_, tall(ROW), self.verticalScrollBar(), len(self.rows)
+        window.grow()  # at once, and not bit by bit: that flickers on some computers
+        view, top, value = window.view(count), self.y(), None
+        if aim:
+            value = aim(view)
+        value = max(0, min(bar.value() if value is None else value, self.length(view) - view))
+        most = max(view, self.height())  # nothing glides further than this: a long playlist doesn't rush by
+        self.roll.stop(), QScroller.scroller(self.viewport()).stop()
+        self.body.resize(self.width(), max(self.length(view), self.body.height(), value + self.height()))
+        bar.setValue(value)
+
+        near = [(i, row) for i, row in enumerate(self.rows) if row in seen or -high < i * high - value < most]
+        off = [seen[row] - top + value - i * high if row in seen else None for i, row in near]  # how far each one is from its place
+        for j in reversed(range(len(near) - 1)):  # a row nobody saw yet comes along with the one under it, or else with the one above
+            off[j] = off[j + 1] if off[j] is None else off[j]
+        for j in range(len(near)):
+            off[j] = (off[j - 1] if j else -more * high) if off[j] is None else off[j]
+        self.moves = {}
+        for (i, row), far in zip(near, off):
+            far = max(-most, min(most, far))
+            start = seen[row] - top + value if row in seen else i * high + far
+            self.moves[row] = start, start - far
+        for row in self.gone:  # under the cassette, or under the song above it
+            start = seen[row] - top + value if row in seen else row.y()
+            self.moves[row] = start, start - min(most, max(1, -more) * high)
+        for i, row in enumerate(self.rows):
+            row.setGeometry(0, round(self.moves[row][0]) if row in self.moves else i * high, self.width(), high)
+        self.slide.jump(0.0)
+        self.slide.to(1.0) if window.isVisible() else self.step(1.0)
 
     def step(self, t):
-        value = self.verticalScrollBar().value()
-        for row, was, high in self.moving:
-            row.setGeometry(0, round(between(was, self.bottom + row.at - value, t)) - self.y() + value, self.width(), round(between(high, row.high, t)))
-        self.body.resize(self.width(), self.total if t == 1 else max(self.total, self.body.height()))  # not smaller before everybody has moved
+        for row, (start, end) in self.moves.items():
+            row.move(0, round(start + (end - start) * t))
+        self.viewport().update()
         if t == 1:
-            self.moving = []
-            self.bar.setVisible(self.verticalScrollBar().maximum() > 0)
-        self.over and self.point_at(self.over)
+            self.settle()
 
-    def tell(self):
-        """Something is going on now, or nothing any more."""
-        help_ = 0 if any(self.window_.seats) or self.window_.songs.lists else 1 if self.window_.songs.offer else 2
-        if help_ != self.help:
-            self.help = help_
-            self.viewport().update()
+    def settle(self):
+        """Everything is where it belongs."""
+        for row in self.gone:
+            row.hide(), row.deleteLater()
+        self.moves, self.gone = {}, []
+        for i, row in enumerate(self.rows):
+            row.move(0, i * tall(ROW))
+        self.window_.shrink()
+        self.fit()
 
-    def reveal(self, row):
-        self.glide.stop(), QScroller.scroller(self.viewport()).stop()
-        self.ensureVisible(0, row.at + row.high // 2, 0, row.high // 2)
+    def length(self, view):
+        """How long the card is, seen through a window this high. If it scrolls, it ends so that a whole song is on top there too."""
+        high = len(self.rows) * tall(ROW) + END * bool(self.rows)
+        return high + (view - high) % tall(ROW) if high > view else high
 
-    def point_at(self, row):
-        """The mouse is on this song, or on none. It gets a button for its menu: not everybody knows the right one."""
-        if not row and self.more.isVisible() and self.more.geometry().contains(self.body.mapFromGlobal(QCursor.pos())):
-            return
-        old, self.over = self.over, row
-        self.more.setVisible(bool(row) and row.shows_length())
-        if row:
-            at = row.times().translated(0, row.y())  # the dots stand where the length stood
-            self.more.setGeometry(at.left() - 10 if row.big else at.right() - 39, at.y(), 36, at.height()), self.more.raise_()
-            self.more.setAccessibleName(f"More, {row.song.spoken}")
-        for r in {old, row} & set(self.rows):
-            r.update()
-
-    def show_more(self):
-        self.window_.menu(self.over.song, self.more.mapToGlobal(self.more.rect().bottomLeft()))
+    def fit(self):
+        self.body.resize(self.width(), self.length(self.height()))
+        self.bar.setGeometry(self.width() - 16, 0, 16, self.height())
+        self.bar.setVisible(self.body.height() > self.height() > tall(ROW)), self.bar.raise_()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.bar.setGeometry(self.width() - 16, 0, 16, self.height())
+        if e.oldSize().width() != self.width():
+            for row in self.rows:
+                row.resize(self.width(), tall(ROW))
+        if not self.moving:
+            self.fit()
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        if self.late:
+            self.late = False
+            self.arrange(self.places())
 
     def paintEvent(self, e):
-        p, w = QPainter(self.viewport()), self.window_
-        p.fillRect(e.rect(), C["paper"])
-        if not self.rows and self.help:
-            r = QRectF(w.left, tall(24 if w.roomy else 8), w.wide, tall(24))
-            look.one_line(p, r, "Your songs show up here", look.font(18, 600), C["ink"])
-            if self.help == 2:
-                text = "On YouTube, press Share, then Copy. Then press Paste here."
-                p.setFont(look.font(14)), p.setPen(C["faded"])
-                p.drawText(r.adjusted(0, tall(28), 0, 200), int(LEFT | WRAP), text if wide_of(text, 14) <= w.wide else text.replace(". ", ".\n"))
+        p, rows = brush(self.viewport()), self.rows[-1:] + self.gone
+        p.fillRect(e.rect(), C["shell"])
+        if rows:
+            bottom = max(row.y() + row.height() for row in rows) - self.verticalScrollBar().value() + (END if self.bar.isHidden() else self.height())
+            look.card(p, self.viewport(), QRectF(0, -20, self.width(), 20 + bottom), 8, C["paper"])
+        elif self.height() > tall(64) and not self.window_.songs.lists:
+            look.one_line(p, QRectF(self.window_.margin, 16, self.width() - 2 * self.window_.margin, tall(24)), "Your songs show up here", look.font(15), C["faded"])
+
+    # ---------- songs change ----------
+    def state_changed(self):
+        self.bar.update()
+        self.keep_up()
+
+    def shine(self, phase):
+        self.phase = phase
+        for row in self.rows:
+            if row.song.state == "working" and row.song.step != "downloading":
+                row.update(row.rule())
+
+    def first(self, state):
+        """Where the first song is that's in this state."""
+        return next((i * tall(ROW) for i, row in enumerate(self.rows) if row.song.state == state), None)
+
+    def at_work(self, view):
+        """Where to scroll to see what's being made: with one more above it, if there's room."""
+        y = self.first("working")
+        return y if y is None or view < 2 * tall(ROW) else max(0, y - tall(ROW))
+
+    def keep_up(self):
+        """A long list goes along with the work, until the person scrolls or points at it."""
+        if self.follow and not self.moving and not self.underMouse() and not self.isAncestorOf(QApplication.focusWidget()):
+            y = self.at_work(self.height())
+            y is None or self.scroll_to(y, 300)
+
+    def show_failed(self):
+        """Everything is done, and some didn't work: the first of them comes into sight."""
+        y, top = self.first("failed"), self.verticalScrollBar().value()
+        if y is not None and not top <= y <= top + self.height() - tall(ROW) and time.monotonic() - self.hands_off > 3:
+            self.scroll_to(max(0, y - tall(ROW)), 300)
+
+    def touched(self):
+        """The person moves through the list: from now on it stays where they left it, unless they left it where the work is."""
+        y, top = self.first("working"), self.verticalScrollBar().value()
+        self.hands_off = time.monotonic()
+        self.follow = y is not None and top <= y < top + self.height() and len(self.rows) * tall(ROW) > self.height()
+
+    def scroll_to(self, y, ms=160):
+        bar = self.verticalScrollBar()
+        self.roll.jump(bar.value())
+        self.roll.to(max(0, min(bar.maximum(), y)), ms)
+
+    def reveal(self, row):
+        """Brings it into sight. Whole songs stay whole."""
+        y, top, high = self.rows.index(row) * tall(ROW), self.verticalScrollBar().value(), tall(ROW)
+        if not top <= y <= top + self.height() - high:
+            self.scroll_to(min(y, max(top, y + high - self.height() // high * high)), 120)
+        self.touched()
 
     def wheelEvent(self, e):
         """One click of a mouse wheel glides one song on. A touchpad stays direct."""
-        turned, bar = e.angleDelta().y(), self.verticalScrollBar()
+        turned, bar, high = e.angleDelta().y(), self.verticalScrollBar(), tall(ROW)
         if e.pixelDelta().y() or abs(turned) < 120 or look.CALM[0]:
-            self.glide.stop()
-            return super().wheelEvent(e)
-        aim = self.glide.aim if self.glide.state() == self.glide.State.Running else bar.value()
-        self.glide.jump(bar.value())
-        self.glide.to(max(0, min(bar.maximum(), aim - turned / 120 * self.window_.sizes.row)))
-
-
-class Flag(QWidget):
-    """The three stripes. Orange and yellow carry the songs in the window's seats, blue what the list has to say."""
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.window_, self.note, self.high, self.beat = window, engine.Note(), [0] * 3, 0.0
-        self.shown, self.cut = [None, None], [False, False]  # the songs that are drawn: while a stripe closes it still has its last one
-        self.heads = [look.Slide(self, lambda _: self.update(), 1.0) for _ in range(3)]  # how far each color is
-        self.tails = [look.Slide(self, lambda _: self.update(), 1.0, 320) for _ in range(3)]  # the color of the song before leaves to the right: it never runs backwards
-        self.before, self.moves = [1.0] * 3, [""] * 3  # "start": about to go, "end": nearly there, but nobody knows how long that takes
-        self.loop = look.Loop(self, self.on_beat, 2000)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.buttons = SongButton(self, window, "label"), SongButton(self, window, "label"), look.Button(self, does=lambda: self.note.do(), kind="label")
-        for button in self.buttons:
-            button.hide()
-
-    def full(self, i):
-        """How high a stripe is when it's open."""
-        size = self.window_.sizes
-        if i < 2:
-            return size.song
-        room = self.words(2) - self.window_.left - (22 if self.note.bad else 0)
-        return max(size.blue + 8 if self.note.action else size.blue, 4 * math.ceil((high_of(self.note.text, 14, 600, room) + 16) / 4))
-
-    def words(self, *stripes):
-        """Up to where the words go in these stripes."""
-        return self.window_.left + self.window_.wide - max(0 if self.buttons[i].isHidden() else self.buttons[i].sizeHint().width() + 12 for i in stripes)
-
-    def spot(self, i):
-        """Where the song in this stripe goes: as a row, and the middle of its picture if it's big."""
-        w, alone = self.window_, self.big_one()
-        right = self.words(i, 2) if alone and alone.song is self.shown[i] else self.words(i)
-        return QRectF(w.left, self.bands()[i][0], right - w.left, self.full(i)), w.thick * 1.5 + w.sizes.thin * 1.5 * (1 - w.spread)
-
-    def goals(self, one):
-        """How high each one should be. In the empty window, and while there's one song in it, they're all as high as they get."""
-        w, blue = self.window_, self.full(2) if self.note.text else self.window_.sizes.thin
-        if one and one.song in w.seats or not w.songs.songs:
-            return [w.thick, w.thick, w.thick if one else max(w.thick, blue)]
-        return [self.full(i) if song else w.sizes.thin for i, song in enumerate(w.seats)] + [blue]
-
-    def sync(self):
-        """Takes over what's going on in the list."""
-        w, songs = self.window_, self.window_.songs
-        now, note = songs.totals(songs.batch), songs.line()
-        self.note = engine.Note() if now.size < 2 and note.about in ("count", "end") else note  # one song says it all itself
-        self.setAccessibleName(self.note.text)
-        self.buttons[2].mean(self.note.action, self.note.action)
-        self.buttons[2].show() if self.note.action else w.put_away(self.buttons[2])
-        done, moves, busy = [1.0] * 3, [""] * 3, [i for i, song in enumerate(w.seats) if song and song.busy]
-        for i in busy:
-            song = w.seats[i]
-            done[i], moves[i] = song.fraction, {"starting": "start", "again": "start", "converting": "end"}.get(song.step, "")
-        if busy and w.only_one():  # all three are about this song, and blue says it if there's something to say
-            done, moves = [done[busy[0]]] * 3, ["start" if self.note.about == "update" else moves[busy[0]]] * 3
-        elif self.note.text:
-            quiet = self.note.about in ("reading", "update") and not now.working
-            done[2], moves[2] = now.fraction if now.busy else 0.0 if quiet else 1.0, "start" if quiet else ""
-        elif len(busy) == 1:  # the thin ones come along
-            done, moves = [done[busy[0]]] * 3, [moves[busy[0]]] * 3
-        for i in range(3):
-            fresh = i < 2 and w.seats[i] and w.seats[i] is not self.shown[i]
-            if fresh:
-                self.shown[i] = w.seats[i]
-            if i < 2 and w.seats[i]:
-                self.buttons[i].about(w.seats[i])
-            if fresh or done[i] < self.heads[i].now == 1:
-                self.before[i] = self.heads[i].now
-                self.heads[i].jump(0.0), self.tails[i].jump(0.0), self.tails[i].to(1.0)
-            if done[i] != self.heads[i].aim:
-                self.heads[i].to(done[i])
-        self.moves = moves
-        self.loop.run(any(moves))
-        self.update()
-
-    def on_beat(self, value):
-        if 0 <= value - self.beat < 0.015:  # 30 times a second is enough
-            return
-        self.beat = value
-        for (top, bottom), move in zip(self.bands(), self.moves):
-            if move:
-                self.update(int(self.zero()) if move == "start" else 0, int(top), 32 if move == "start" else self.width(), math.ceil(bottom - top) + 1)
-
-    def big_one(self):
-        """The song that has all three, if there is one."""
-        return next((self.window_.rows[song] for song in self.shown if song in self.window_.rows and self.window_.rows[song].big), None)
-
-    def zero(self):
-        """Where the colors start. With one song they come out of its picture."""
-        w = self.window_
-        return w.big * (w.left + w.picture + 8) if self.big_one() else 0
-
-    def bands(self):
-        """From where to where each stripe goes, in whole pixels of the screen: so there's never a gap between them."""
-        dpr, away, edge, edges = self.devicePixelRatioF(), self.y(), 0.0, [0.0]
-        for high in self.high:
-            edge += high
-            edges.append(round((edge + away) * dpr) / dpr - away)
-        edges[-1] = max(edges[-1], self.height())
-        return list(zip(edges, edges[1:]))
-
-    def place(self):
-        """After a stripe got higher or lower."""
-        w, top, right = self.window_, 0, self.window_.left + self.window_.wide
-        for i, button in enumerate(self.buttons):
-            row = w.rows.get(self.shown[i]) if i < 2 else None
-            big = row.big if row else 0
-            button.big = (big > 0.5 or i == 2 and w.big > 0.5) and w.thick >= tall(56)
-            size, high = button.sizeHint(), w.goal.blue if i == 2 else self.full(i)
-            middle = between(top + high / 2, w.thick * (1.5 if self.buttons[2].isVisibleTo(self) else 2.5), big)
-            button.setGeometry(right - size.width(), round(middle - size.height() / 2), size.width(), size.height())
-            button.seen = None if big or self.high[i] >= high else QRect(0, round(top) - button.y(), size.width(), round(self.high[i]))
-            if not big and 0.2 < w.big < 1:  # the one of the first song is still on its way through here
-                button.seen = QRect(0, 0, 0, 1)
-            top += self.high[i]
-        self.update()
-
-    def paintEvent(self, e):
-        p, dpr, zero, alone = QPainter(self), self.devicePixelRatioF(), self.zero(), self.big_one()
-
-        def x(fraction, more=0):
-            return round((zero + fraction * (self.width() - zero) + more) * dpr) / dpr
-        for i, (top, bottom) in enumerate(self.bands()):
-            stripe, head = QRectF(0, top, self.width(), bottom - top), x(self.heads[i].now)
-            if self.moves[i] == "start":  # it leans out, ready to go
-                head = max(head, x(0, (8 if alone else 13) + (8 if alone else 11) * math.sin(self.beat * math.tau)))
-            edge = head if head < self.width() else 0
-            tail = x(self.tails[i].now), x(self.before[i])
-            parts = (head, self.width(), C[EMPTY[i]]), (0, head, look.STRIPES[i]), (edge - 4, edge, FRONT[i]), (*tail, look.STRIPES[i])
-            for start, end, color in parts:
-                part = QRectF(start, top, end - start, bottom - top).intersected(QRectF(e.rect()))
-                if start < end and not part.isEmpty():
-                    p.setClipRect(part)
-                    self.paint_part(p, i, stripe, color, alone)
-
-    def paint_part(self, p, i, stripe, ground, alone):
-        """The stripe as it looks in one color. Only a part of it gets painted: so words change their color exactly where the ground does."""
-        w, note, ink = self.window_, self.note, C["ink"] if ground is C[EMPTY[i]] else WORDS[i]
-        room = max(0, 1 - 5 * alone.big) if alone else 1  # a second song shows up when the first one has made room
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        p.fillRect(stripe, ground)
-        if self.moves[i] == "end" and ground is look.STRIPES[i]:  # a light goes over it
-            x = (self.beat * 1.6 - 0.3) * stripe.width()
-            light = QLinearGradient(x - 140, 0, x + 140, 0)
-            for at, strong in (0, 0), (0.5, 0.45), (1, 0):
-                light.setColorAt(at, look.shade(WHITE, strong))
-            p.fillRect(stripe, light)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for j, song in enumerate(self.shown):
-            row = w.rows.get(song)
-            if row and (row is alone or j == i) and (song in w.seats or row in w.list.rows[:1]):  # who went further down isn't shown twice
-                p.setOpacity(1 if row is alone else room)
-                self.cut[j] = row.draw(p, *self.spot(j), ground, ink, look.shade(ink, SOFT), ink)
-        if i == 2 and note.text and room:
-            p.setOpacity(room)
-            draw_line(p, QRectF(w.left, stripe.top(), self.words(2) - w.left, w.goal.blue), 14, note.text, ink, ground if note.bad else None)
-        p.setOpacity(1)
-
-    def event(self, e):
-        if e.type() not in (QEvent.Type.ToolTip, QEvent.Type.ContextMenu):
-            return super().event(e)
-        alone, bands = self.big_one(), self.bands()
-        i = self.shown.index(alone.song) if alone else next((i for i in range(2) if e.pos().y() < bands[i][1]), 2)
-        song = self.shown[i] if i < 2 else None
-        if e.type() == QEvent.Type.ToolTip:
-            QToolTip.showText(e.globalPos(), f"{song.name}\n{song.artist}" if song and self.cut[i] else "", self)  # without words the old one goes
-        elif song:
-            self.window_.menu(song, e.globalPos())
-        return True
-
-
-class Box(look.LinkBox):
-    """Where links go. While it's empty it can hold an offer: the song behind the link that was just copied."""
-
-    def __init__(self, window):
-        super().__init__(window, window.paste)
-        self.window_, self.offer, self.picture = window, None, None
-        self.setFrame(False), self.setFont(look.font(15)), self.setTextMargins(14, 0, 14, 0)
-        self.setPlaceholderText("A song or a whole playlist")
-        clear = QPalette()
-        clear.setColor(QPalette.ColorRole.Base, Qt.GlobalColor.transparent)
-        self.setPalette(clear)
-        self.no = look.Button(self, does=window.songs.turn_down, color="faded")
-        self.textChanged.connect(self.show_offer)
-
-    def show_offer(self, *_):
-        offer, size = self.window_.songs.offer if not self.text() else None, self.height() - 12
-        self.offer, self.picture = offer, look.cover(offer.cover, size, size, 4, self.devicePixelRatioF()) if offer and offer.cover else None
-        if offer:
-            self.no.mean(offer, offer.no)
-            size = self.no.sizeHint()
-            self.no.setGeometry(self.width() - size.width() - 4, (self.height() - size.height()) // 2, size.width(), size.height())
-            self.no.show()
+            self.roll.stop()
+            super().wheelEvent(e)
         else:
-            self.window_.put_away(self.no)
-        self.update()
-
-    def spot(self):
-        """Where the song behind a link stands, in the window, and how big its picture is."""
-        return QRectF(self.x() + 6, self.y(), self.no.x() - 6, self.height()), self.height() - 12
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self.show_offer()
-
-    def paintEvent(self, e):
-        p, offer = QPainter(self), self.offer
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        look.card(p, self, self.rect(), 8, C["paper"], C["ring" if self.hasFocus() else "edge"], 2 if self.hasFocus() else 1)
-        if self.window_.lift.row:  # the song is just leaving: no other words under it
-            return
-        if not offer:
-            p.end()
-            return super().paintEvent(e)
-        r, size = self.spot()
-        r.translate(-self.x(), -self.y())
-        if offer.kind == "left":
-            p.setFont(look.font(15, 600)), p.setPen(C["ink"])
-            p.drawText(r.adjusted(10, 0, 0, 0), int(MIDDLE | WRAP), offer.says)
-        else:
-            cut = draw_song(p, row_places(r, size, offer, offer.says), offer, self.picture, offer.says, C["ink"], C["faded"], C["faded"])
-            self.setToolTip(f"{offer.name}\n{offer.artist}" if cut else "")
+            aim = self.roll.aim if self.roll.state() == look.Slide.State.Running else bar.value()
+            self.scroll_to(round(aim / high - turned / 120) * high)
+            e.accept()
+        QTimer.singleShot(200, self.touched)
 
 
-class Lift(QWidget):
-    """An offer that was taken: the song is lifted out of the link box and goes to the top stripe. Further down it would cross other songs."""
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.window_, self.row, self.slide = window, None, look.Slide(self, self.step, 1.0, 240)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.hide()
-
-    def start(self, row):
-        self.row = row
-        self.setGeometry(self.window_.rect()), self.show(), self.raise_()
-        self.slide.jump(0.0), self.slide.to(1.0)
-
-    def step(self, t):
-        if t == 1 or not self.goes_on():
-            self.row = None
-            self.hide()
-            self.window_.update()  # now the stripe draws it
-        self.update()
-
-    def goes_on(self):
-        return self.row and self.row.song is self.window_.seats[0]
-
-    def paintEvent(self, _):
-        if self.goes_on():
-            p, w, row, t = QPainter(self), self.window_, self.row, self.slide.now
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            (r, middle), y, line = w.flag.spot(0), w.flag.y(), row.line()[0]
-            places = between(row_places(*w.box.spot(), row.song, line), row.places(r.translated(0, y), middle + y), t)
-            soft = look.shade(C["ink"], SOFT)
-            draw_song(p, places, row.song, row.picture(w.picture if row.big else w.sizes.cover), line, C["ink"], crossing(soft, t) if row.big else soft, C["ink"])
-
-
-class Answer(QWidget):
-    """The line under the link box: the answer to what the person just did, and maybe one thing they can do about it."""
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.window_, self.note = window, engine.Note()
-        self.button = look.Button(self, does=self.act)
-
-    def act(self):
-        note, songs = self.note, self.window_.songs
-        note.do()
-        if songs.answer is note:  # it has done its job. After the Undo of "Cancel all" the engine leaves it standing
-            songs.say("")
-
-    def tell(self, note):
-        self.note = note
-        self.setAccessibleName(note.text)
-        self.button.mean(note.text + note.action if note.action else "", note.action)
-        self.button.show() if note.action else self.window_.put_away(self.button)
-        self.update()
-
-    def words(self):
-        left = 22 if self.note.bad else 0
-        most = self.window_.wide - left - (self.button.sizeHint().width() + 4 if self.note.action else 0)
-        return QRectF(left, 0, min(most, wide_of(self.note.text, 13) + 1), self.height())
-
-    def needs(self):
-        """How high it is. There's always room for one line, so a word more or less moves nothing. Only a low window can't spare it."""
-        if not self.window_.roomy and not self.note.text:
-            return 8
-        return max(tall(32), 4 * math.ceil((high_of(self.note.text, 13, 500, self.words().width()) + 14) / 4))
-
-    def resizeEvent(self, _):
-        size = self.button.sizeHint()
-        self.button.setGeometry(math.ceil(self.words().right()) + 4, (self.height() - size.height()) // 2, size.width(), size.height())
-
-    def paintEvent(self, _):
-        p, color = QPainter(self), C["bad" if self.note.bad else "faded"]
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self.note.bad:
-            look.warning(p, 0, self.height() / 2, color, C["shell"])
-        p.setFont(look.font(13)), p.setPen(color)
-        p.drawText(self.words(), int(MIDDLE | WRAP), self.note.text)
-
-
+# ---------- the window ----------
 class Question(QWidget):
-    """Asked before closing, in the place of the big line. The songs go on below it."""
+    """Asked before closing, on the label itself. The songs go on below it."""
 
     def __init__(self, window):
         super().__init__(window)
-        self.window_, self.sure, self.before = window, False, None
-        self.stay = look.Button(self, "Keep going", self.answer_stay, "blue")
-        self.stop = look.Button(self, "Stop and close", self.answer_stop, "line")
-        self.stop.big = True
+        self.window_, self.sure, self.before, self.paper = window, False, None, QRect()
+        self.stay, self.stop = look.Button(self, "Keep going", self.answer_stay, "blue"), look.Button(self, "Stop and close", self.answer_stop, "line")
         self.hide()
 
     def ask(self):
-        before = QApplication.focusWidget()
-        self.before = self.before or getattr(before, "song", before)  # a song can have another button by then
-        self.show(), self.raise_()
+        self.before = self.before or QApplication.focusWidget()
+        self.place(), self.tell(), self.show(), self.raise_()
         self.stay.setFocus(BY_KEY)
+
+    def tell(self):
+        self.setAccessibleName(f"Stop and close Tapelift? {self.text()}")
+        self.update()
+
+    def text(self):
+        n = self.window_.songs.totals().busy
+        return f"{engine.many(n)} {'is' if n == 1 else 'are'}n't saved yet. Next time you can finish {'it' if n == 1 else 'them'}."
 
     def answer_stay(self):
         if self.isVisible():
-            w, before, self.before = self.window_, self.before, None
-            if before in w.rows:
-                before = w.button_of(before)
-            elif not isinstance(before, QWidget) or not before.isVisible():
-                before = w.box
-            before.setFocus(BY_ITSELF)
+            before, self.before = self.before, None
+            try:
+                (before if before and before.isVisible() else self.window_.box).setFocus(BY_ITSELF)
+            except RuntimeError:  # that song is gone by now
+                self.window_.box.setFocus(BY_ITSELF)
             self.hide()
 
     def answer_stop(self):
         self.sure = True
         self.window_.close()
 
-    def text(self):
-        n = self.window_.songs.totals().busy
-        return f"{engine.many(n)} {'is' if n == 1 else 'are'}n't saved yet. Next time you can finish {'it' if n == 1 else 'them'}."
-
-    def places(self):
-        """Where its text stands, and how far down it goes: to the flag, or over as many whole stripes as it needs in a low window."""
-        w, flag = self.window_, self.window_.flag
-        text = QRectF(w.left, w.heading.bottom(), w.wide, max(tall(28), high_of(self.text(), 14, 500, w.wide) + 8))
-        least = round(text.bottom()) + tall(44) + 20
-        return text, next((y for y in (flag.y(), *(flag.y() + round(bottom) for _, bottom in flag.bands())) if y >= least), least)
-
-    def resizeEvent(self, _):
-        w, (_, bottom), high = self.window_, self.places(), tall(44)
-        wide = self.stay.sizeHint().width() + 20, self.stop.sizeHint().width()
-        self.stay.setGeometry(w.left, bottom - high - 12, wide[0], high)
-        self.stop.setGeometry(w.left + wide[0] + 8, bottom - high - 12, wide[1], high)
+    def place(self):
+        window, high = self.window_, tall(44) + 8
+        self.setGeometry(window.rect())
+        self.paper = QRect(window.label.x(), window.label.y(), window.label.width(), max(window.label.height(), tall(156)))
+        x, y = self.paper.x() + window.pad - 4, self.paper.y() + 12 + tall(40) + tall(24) + 12
+        for button in self.stay, self.stop:
+            button.setGeometry(x, y, button.sizeHint().width(), high)
+            x += button.width() + 4
 
     def paintEvent(self, _):
-        p, (text, bottom) = QPainter(self), self.places()
-        p.fillRect(0, 0, self.width(), bottom, C["shell"])
-        p.fillRect(0, bottom, self.width(), self.height(), look.shade(C["shell"], 0.6))
-        look.one_line(p, self.window_.heading, "Stop and close Tapelift?", self.window_.letters(), C["ink"])
-        p.setFont(look.font(14)), p.setPen(C["ink"])
-        p.drawText(text, int(MIDDLE | WRAP), self.text())
+        p, window, r = brush(self), self.window_, QRectF(self.paper)
+        p.setOpacity(0.72), p.fillRect(self.rect(), C["case"]), p.setOpacity(1)
+        look.card(p, self, r, 8, C["paper"])
+        inside, words = r.adjusted(window.pad, 12, -window.pad, 0), "Stop and close Tapelift?"
+        p.setFont(look.font(look.fitting(words, 28, inside.width()), wide=True)), p.setPen(C["ink"])
+        p.drawText(QRectF(inside.x(), inside.y(), inside.width(), tall(40)), Qt.AlignmentFlag.AlignVCenter, words)
+        stack(p, QRectF(inside.x(), inside.y() + tall(40), inside.width(), tall(24)), [(line, 14, 500, C["faded"], tall(18)) for line in sentence_lines(self.text(), 14, 500, int(inside.width()))])
+        free = r.bottom() - self.stay.geometry().bottom()
+        for i, color in enumerate(look.STRIPES if free > 48 else ()):
+            look.card(p, self, QRectF(r.x(), round(r.bottom() - free / 2) - 8 + 8 * i, r.width(), 8 * (3 - i)), 0, color)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape:
@@ -790,60 +676,28 @@ class Question(QWidget):
         return True
 
 
-class Sheet(QWidget):
-    """The flag over the whole window, while a link is held over it."""
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.window_, self.slide = window, look.Slide(self, self.step, ms=200)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.hide()
-
-    def open(self, on):
-        if on:
-            self.show(), self.raise_()
-        self.slide.to(1.0 if on else 0.0)
-
-    def step(self, value):
-        self.setVisible(value > 0)
-        self.update()
-
-    def paintEvent(self, _):
-        p, flag, t = QPainter(self), self.window_.flag, self.slide.now
-        y = flag.y() * (1 - t)
-        for color, now in zip(look.STRIPES, flag.high):
-            end = y + now * (1 - t) + self.height() / 3 * t
-            p.fillRect(QRectF(0, round(y), self.width(), round(end) - round(y)), color)
-            y = end
-        p.setOpacity(t * t)
-        p.setFont(look.font(40 if self.width() >= tall(520) else 32, wide=True)), p.setPen(INK)
-        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Drop the link here")
-
-
 class Window(look.DropIn, QWidget):
     def __init__(self, songs):
         super().__init__()
-        self.songs, self.rows, self.wrong = songs, {}, False  # wrong: the last link was no good, and it's still in the box or spoken about
-        self.seats, self.landing = [None, None], []  # the songs in orange and yellow, and those that just left them
-        self.last, self.pointer = None, (None, 0.0)  # the song that had the keyboard last. Where the mouse is, and since when
-        self.alone, self.big, self.spread = None, 0.0, 0.0  # the song that has the flag to itself, and how far it is with that
-        self.was = self.now = self.goal = Places(0, 0, 0, 0, 0.0, 0.0)
-        self.sizes, self.roomy, self.left, self.wide, self.heading = ROOMY, True, 28, 584, QRectF()  # resizeEvent works these out
-        self.thick, self.picture, self.middle = 72, 168, 96
-        self.box, self.go = Box(self), look.Button(self, does=self.press, kind="blue")
-        self.answer, self.flag, self.list = Answer(self), Flag(self), List(self)
-        self.place_name, self.all = QLabel(self), look.Button(self, does=self.all_of_them)
-        self.open, self.change_folder = look.Button(self, "Open folder", songs.open_folder), look.Button(self, "Change folder", self.ask_folder)
-        self.place_name.setForegroundRole(QPalette.ColorRole.PlaceholderText), self.place_name.setFont(look.font(13))
-        self.lift, self.sheet, self.question = Lift(self), Sheet(self), Question(self)
-        self.clock = look.Slide(self, self.step, ms=240)  # one clock for everything that moves: what belongs together stays together
-        self.later = QTimer(self, singleShot=True, interval=250, timeout=self.refresh)
-        self.taskbar = None  # from when the window is shown
-        self.box.returnPressed.connect(self.press), self.box.textChanged.connect(self.show_next)
-        self.box.textEdited.connect(lambda: setattr(self, "wrong", False))
+        self.songs, self.rows, self.note = songs, {}, engine.Note()
+        self.over = self.wrong = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about
+        self.last = self.taskbar = None  # the song that had the keyboard last. The taskbar comes when the window is shown
+        self.left = self.top = self.pad = self.margin = 0  # place() works these out
+        self.label, self.column, self.face, self.ours = QRect(), tall(WIDE), tall(OPEN), tall(OPEN)  # ours: the last height that the window chose itself
+        self.box, self.go = Line(self), look.Button(self, does=self.press, kind="blue")
+        self.says, self.action, self.no = Says(self), look.Button(self, does=self.act), look.Button(self, does=songs.turn_down)
+        self.tape, self.folder = Tape(self), Folder(self)
+        self.open, self.change_folder = look.Button(self, "Open folder", songs.open_folder, on="case "), look.Button(self, "Change folder", self.ask_folder, on="case ")
+        self.all = look.Button(self, does=self.all_of_them, on="case ")
+        self.list = List(self)
+        self.question = Question(self)
+        self.soon = QTimer(self, singleShot=True, interval=200, timeout=self.catch_up)
+        for button in self.action, self.no, self.all:
+            button.hide()
 
+        self.box.returnPressed.connect(self.press), self.box.textChanged.connect(self.show_next), self.box.textEdited.connect(self.typed)
         songs.added.connect(self.add), songs.removed.connect(self.remove), songs.changed.connect(self.news), songs.pointed.connect(self.point_at)
-        songs.counted.connect(self.refresh), songs.grouped.connect(self.refresh), songs.said.connect(self.refresh)
+        songs.counted.connect(self.refresh), songs.grouped.connect(self.refresh), songs.said.connect(self.write)
         songs.offered.connect(self.offer), songs.finished.connect(self.finished)
         songs.spoken.connect(lambda text, now: system.speak(self, text, now))
         if system.MAC:
@@ -851,21 +705,29 @@ class Window(look.DropIn, QWidget):
         else:
             paste = QAction("Paste", self, triggered=lambda: self.paste(system.clipboard().text()), autoRepeat=False)
             paste.setShortcuts(QKeySequence.StandardKey.Paste), self.addAction(paste)
-        self.setMinimumSize(tall(440), tall(300)), self.resize(tall(640), tall(600))
+        self.setMinimumSize(tall(NARROW), tall(FOLDED + ROW + END)), self.resize(tall(WIDE), tall(OPEN))
         self.show_next(), self.refresh()
         self.box.setFocus()
 
     # ---------- opening and closing ----------
     def open_up(self):
         """Shows the window where it was last time, and tells the computer about it."""
-        room, kept = self.screen().availableGeometry(), self.songs.kept().get("window")
-        most = room.size() - QSize(16, 48)  # a small laptop has less room
+        room, kept = self.screen().availableGeometry(), self.songs.kept()
+        most = QRect(0, 0, room.width() - 16, room.height() - 48).size()  # a small laptop has less room
         self.setMinimumSize(self.minimumSize().boundedTo(most))
-        if not (isinstance(kept, str) and self.restoreGeometry(QByteArray.fromBase64(kept.encode()))):
-            self.resize(self.size().boundedTo(most))
-            self.move(room.center() - self.rect().center() - QRect(0, 0, 0, 32).center())
+        if isinstance(kept.get("window"), str) and self.restoreGeometry(QByteArray.fromBase64(kept["window"].encode())):
+            if not kept.get("sized"):  # it was as high as its songs, and those aren't here any more
+                self.ours = self.normalGeometry().height()
+                if not self.isMaximized():
+                    self.ours = min(tall(OPEN), most.height())
+                    self.resize(self.width(), self.ours)
+        else:
+            self.ours = min(tall(OPEN), most.height())
+            self.resize(min(self.width(), most.width()), self.ours)
+            full = self.height_for(99, room.y()) + 32  # where it would be in the middle with a long list, so there's room to grow
+            self.move(room.center().x() - self.width() // 2, room.y() + max(0, (room.height() - full) // 2))
         self.show()
-        look.title_bar(self)
+        self.color_bar()
         self.taskbar = system.Taskbar(self)
         if system.WINDOWS:
             system.own_pin(self, "Tapelift", "tapelift", look.ASSETS / "icon.ico", look.ASSETS.parent / "app.pyw")
@@ -878,30 +740,140 @@ class Window(look.DropIn, QWidget):
                 self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized), self.activateWindow()
             self.question.ask()
         else:
-            self.songs.keep(window=bytes(self.saveGeometry().toBase64()).decode())
+            self.songs.keep(window=bytes(self.saveGeometry().toBase64()).decode(), sized=abs(self.normalGeometry().height() - self.ours) > 1)
 
     def changeEvent(self, e):
         if e.type() == QEvent.Type.PaletteChange and self.taskbar:  # day and night
-            look.title_bar(self)
+            self.color_bar()
+        elif e.type() == QEvent.Type.WindowStateChange:
+            self.soon.start()
         super().changeEvent(e)
+
+    def color_bar(self):
+        """The title bar has the color of what's right under it."""
+        look.title_bar(self, *(C[name] for name in (("shell", "ink") if self.left else ("case", "case text"))))
+
+    # ---------- how high it is ----------
+    def is_ours(self):
+        """It still has the height it chose itself."""
+        return not self.isMaximized() and not self.isFullScreen() and abs(self.height() - self.ours) <= 1
+
+    def height_for(self, count, y=None):
+        """How high it wants to be with so many songs: not over most of the screen, and not past its lower edge. It never moves by itself."""
+        screen, frame, high, least = self.screen().availableGeometry(), self.frameGeometry(), tall(ROW), tall(OPEN) + 2 * self.top
+        most = max(3, min(7, int((screen.height() * 0.8 - least) / high)))  # songs
+        room = screen.bottom() + 1 - (frame.y() if y is None else y) - (frame.height() - self.height())
+        want, fit = least + min(count, most) * high + END * bool(count), (room - least - END) // high
+        if want > room:  # whole songs, or with less than three of them, the cassette folds
+            want = least + fit * high + END if fit >= 3 else room
+        return max(want, min(least, screen.height() - 48))
+
+    def fold(self, height, count):
+        """How much of the height the cassette gets: in a low window it folds, so there's room for up to three songs."""
+        return max(tall(FOLDED), min(tall(OPEN), height - 2 * self.top - min(count, 3) * tall(ROW) - END * bool(count)))
+
+    def view(self, count):
+        """How much of the songs can be seen, once everything is where it belongs."""
+        high = self.height_for(count) if self.is_ours() and not self.list.late else self.height()
+        return high - self.top - self.fold(high, count)
+
+    def grow(self):
+        if self.is_ours() and (high := self.height_for(len(self.list.rows))) > self.height():
+            self.ours = high
+            self.resize(self.width(), high)
+        self.place()
+
+    def shrink(self):
+        if self.is_ours() and not self.list.late and (high := self.height_for(len(self.list.rows))) != self.height():
+            self.ours = high
+            self.resize(self.width(), high)
+        self.place()
+
+    def catch_up(self):
+        """Back at its own height, from full screen for example: maybe songs came in the meantime."""
+        if self.is_ours() and not self.list.moving and self.height_for(len(self.list.rows)) != self.height():
+            self.list.arrange(self.list.places())
+
+    # ---------- where everything is ----------
+    def resizeEvent(self, _):
+        self.place()
+        self.soon.start()
+
+    def place(self):
+        """The window can be so low that the cassette folds: then the tape gets flat and the gaps small."""
+        w, before = self.width(), self.left
+        self.column = min(w, tall(MOST))
+        self.left = (w - self.column) // 2
+        self.top = min(24, self.left)
+        self.face = self.fold(self.height(), len(self.list.rows))
+        unfolded = (self.face - tall(FOLDED)) / (tall(OPEN) - tall(FOLDED))
+
+        def gap(small, big):
+            return round(small + (big - small) * unfolded)
+
+        edge, self.pad, line, foot = gap(8, 16), gap(12, 16), gap(tall(44), tall(52)), tall(32) + gap(4, 28)
+        self.margin = edge + self.pad  # from the cassette's edge to its words
+        self.label = QRect(self.left + edge, self.top + edge, self.column - 2 * edge, self.face - edge - foot)
+        left, right, y = self.left + self.margin, self.left + self.column - self.margin, self.label.y() + gap(8, 12)
+        blue = max(wide_of(words, 16, 700) for words in ("Get MP3s", "Finish them")) + 32
+        self.go.setGeometry(right - blue - 4, y - 4, blue + 8, line + 8)
+        self.box.setGeometry(left - Line.FRONT, y, right - blue - 12 - left + Line.FRONT, line)
+        y += line + gap(2, 8)
+        self.says.setGeometry(left, y, right - left, tall(40))
+        self.place_says()
+        y += tall(40) + gap(2, 8)
+        self.tape.setGeometry(self.label.x(), y, self.label.width(), self.label.bottom() + 1 - gap(8, 16) - y)
+
+        y = self.label.bottom() + 1 + gap(2, 12)
+        for button in self.open, self.change_folder, self.all:
+            button.resize(button.sizeHint())
+        room = right + 8 - left - self.open.width() - self.change_folder.width() - wide_of("Cancel all", 13, 600) - 16 - 24  # what's kept free stays free
+        self.folder.setGeometry(left, y, min(room, wide_of(self.folder.text, 13) + 1), tall(32))
+        self.open.move(self.folder.geometry().right() + 9, y), self.change_folder.move(self.open.geometry().right() + 9, y)
+        self.all.move(right + 8 - self.all.width(), y)
+
+        self.list.setGeometry(self.left, self.top + self.face, self.column, max(0, self.height() - self.top - self.face))
+        if self.question.isVisible():
+            self.question.place()
+        if bool(before) != bool(self.left) and self.taskbar:
+            self.color_bar()
+        self.update()
+
+    def place_says(self):
+        """What's said gets the room that its buttons leave."""
+        r, x = self.says.geometry(), self.left + self.column - self.margin + 8
+        for button in self.no, self.action:
+            if not button.isHidden():
+                size = button.sizeHint()
+                button.setGeometry(x - size.width(), r.y() + (r.height() - size.height()) // 2, size.width(), size.height())
+                x = button.x() - 4
+        self.says.resize(min(x - 4, self.left + self.column - self.margin) - r.x(), r.height())
+
+    def paintEvent(self, _):
+        p, case, songs = brush(self), C["blue" if self.over else "case"], self.list.rows or self.list.gone
+        r = QRectF(self.left, self.top, self.column, self.face)
+        p.fillRect(self.rect(), C["shell"])
+        if songs:  # the cassette lies on the card
+            p.fillRect(r.adjusted(0, r.height() - 12, 0, 0), C["paper"])
+        if not self.left:  # its upper corners are the window's, and the lower ones too if there's nothing below
+            r.adjust(0, -20, 0, 0 if self.list.height() else 20)
+        look.card(p, self, r, 8, case)
+        look.card(p, self, self.label, 8, C["paper"])
 
     # ---------- links ----------
     def paste(self, text):
-        """Pasted, typed or dropped. A link that doesn't work stays in the box, selected, until a better one comes."""
+        """Pasted, typed or dropped. A link that doesn't work stays on the line, selected, until a better one comes."""
         self.question.answer_stay()
-        offer, self.wrong = self.box.offer, not self.songs.paste(text)
+        self.wrong = not self.songs.paste(text)
         if self.wrong:
             self.box.setText(text), self.box.selectAll(), self.box.setFocus()
-            return
-        self.box.setText("")
-        first = self.seats[0]
-        if offer and first and first.vid == offer.vid and first.title and first is self.songs.songs[0]:  # it goes from the box to its stripe
-            self.lift.start(self.rows[first])
+        else:
+            self.box.setText("")
 
     dropped = paste
 
     def press(self):
-        """The blue button, and Enter in the box."""
+        """The blue button, and Enter on the line."""
         if self.box.text():
             self.paste(self.box.text())
         elif self.songs.offer and self.songs.offer.kind == "left":
@@ -911,35 +883,37 @@ class Window(look.DropIn, QWidget):
         else:
             self.wrong = not self.songs.paste_clipboard()
 
+    def typed(self):
+        """Another link is coming: what was wrong with the last one doesn't matter any more."""
+        if self.wrong:
+            self.wrong = False
+            self.songs.forget_answer()
+
     def offer(self, offer):
         """The person copied a link, or the offer is over."""
         if offer and self.wrong:  # back with a better one: the wrong link can go
             self.wrong = False
             self.box.setText("")
+        if offer and offer is not self.box.offer and not self.question.isVisible():
+            self.box.setFocus(BY_ITSELF)  # so Enter takes it
         self.show_next()
-        self.list.tell()
-
-    def undo(self):
-        """Ctrl+Z, when there's nothing in the link box to take back."""
-        if self.answer.note.action == "Undo":
-            self.answer.button.click()
-
-    def copy(self):
-        """Copy in a Mac's menu bar: the song that has the keyboard, or what's selected in the link box."""
-        song = getattr(QApplication.focusWidget(), "song", None)
-        self.songs.act("copy", song) if song and song.state == "saved" else self.box.copy()
 
     def show_next(self, *_):
-        """What the blue button does next."""
-        self.box.show_offer()
-        self.go.setText("Get MP3" if self.box.text() else self.songs.offer.yes if self.songs.offer else "Paste")
-        self.go.setAccessibleName(self.go.text())
+        """What's on the line, and what the blue button does with it."""
+        offer = self.songs.offer if not self.box.text() else None
+        self.box.tell(offer)
+        self.go.mean(None, "Get MP3" if self.box.text() else offer.yes if offer else "Paste")
+        self.turn(self.no, offer, offer.no if offer else "")
+        self.write()
 
     def look_at_clipboard(self):
         self.songs.look_at_clipboard(system.clipboard().text())
 
     def hover(self, on):
-        self.sheet.open(on)
+        """A link is held over the window: the cassette turns blue."""
+        self.over = on
+        for x in self, self.box, self.folder, self.open, self.change_folder, self.all:
+            x.update()
 
     def event(self, e):
         if e.type() == QEvent.Type.WindowActivate:
@@ -947,226 +921,133 @@ class Window(look.DropIn, QWidget):
             system.Taskbar.number(0)
         return super().event(e)
 
-    def finished(self, now):
-        """Everything is done. Who is looking somewhere else sees it in the taskbar or the Dock: no pop-ups."""
-        self.songs.seen() if self.isActiveWindow() else system.Taskbar.number(now.saved)
+    def undo(self):
+        """Ctrl+Z, when there's nothing on the line to take back."""
+        if self.note.action == "Undo":
+            self.act()
+
+    def copy(self):
+        """Copy in a Mac's menu bar: the song that has the keyboard, or what's selected on the line."""
+        song = getattr(QApplication.focusWidget(), "song", None)
+        self.songs.act("copy", song) if song and song.state == "saved" else self.box.copy()
 
     # ---------- what the list tells ----------
     def add(self, songs, at=0):
+        new = []
         for song in songs:
-            self.rows[song] = self.rows.get(song) or Row(self, song)
-        self.list.stale = True
+            if song not in self.rows:
+                self.rows[song] = Row(self, song)
+                new.append(self.rows[song])
+        self.list.add(new, at)
 
     def remove(self, songs):
-        order, gone = self.order(), set(songs)
-        held = next((i for i, song in enumerate(order) if self.button_of(song).hasFocus()), None)
-        if held is not None and order[held] in gone:  # the keyboard goes to the next one that stays
-            stay = [song for song in order[held:] + order[held::-1] if song not in gone]
-            self.focus(stay[0]) if stay else self.box.setFocus(BY_ITSELF)
-        self.seats = [None if song in gone else song for song in self.seats]
-        self.list.point_at(None), self.list.more.hide()
-        for song in songs:
-            row = self.rows.pop(song)
-            self.alone = None if row is self.alone else self.alone
-            row.hide(), row.deleteLater()
-        self.list.rows = [row for row in self.list.rows if row.song not in gone]
-        self.list.moving, self.list.over, self.list.stale = [], None, True
+        order, gone = [row.song for row in self.list.rows], set(songs)
+        held = getattr(self.focusWidget(), "song", None)
+        if held in gone:  # the keyboard goes to the next one that stays. Before the button goes: Qt would hand it to some other song's
+            i = order.index(held)
+            stay = [song for song in order[i:] + order[i::-1] if song not in gone]
+            self.rows[stay[0]].button.setFocus(BY_KEY) if stay else self.box.setFocus(BY_ITSELF)
+        self.list.remove([self.rows.pop(song) for song in songs if song in self.rows])
 
     def news(self, song):
-        row = self.rows.get(song)
-        if not row:  # the engine sometimes tells about a song before it has added it: refresh makes up for that
-            return
-        row.news()
-        if song in self.seats:
-            self.flag.buttons[self.seats.index(song)].about(song), self.flag.update()
-        elif row.needs() != row.high:
-            self.list.stale = True
+        if song in self.rows:
+            self.rows[song].news()
 
-    def refresh(self, *_):
-        """Something is different. Under the box only answers: how the list is doing is in the blue stripe, or in the song if there's only one."""
-        early = [song for song in self.songs.songs if song not in self.rows]
-        if early:
-            self.add(early)
-        self.seat()
-        self.flag.sync(), self.list.tell()
-        note, everything, now, reading = self.songs.shown, self.songs.totals(), self.songs.totals(self.songs.batch), any(p.reading for p in self.songs.lists)
-        self.answer.tell(note if note and note.about in ("answer", "link") else engine.Note())
-        busy = everything.busy or reading
-        self.all.mean("cancel" if busy else "clear", "Cancel all" if busy else "Clear list")
-        self.all.setToolTip("" if busy else "Empties the list. Your MP3s stay in the folder.")
-        self.all.show() if self.songs.songs and not busy or reading or busy and len(self.songs.songs) > 1 else self.put_away(self.all)  # one song has its own Cancel
-        self.setWindowTitle(self.songs.title())
-        if self.taskbar:
-            self.taskbar.show(now.fraction, bool(self.songs.hold))
-        if self.question.isVisible():
-            self.question.update() if everything.busy else self.question.answer_stay()
-        self.place_foot()
-        self.arrange()
+    def finished(self, now):
+        """Everything is done. Who is looking somewhere else sees it in the taskbar or the Dock: no pop-ups."""
+        self.songs.seen() if self.isActiveWindow() else system.Taskbar.number(now.saved)
+        self.list.show_failed()
 
     def point_at(self, song):
         """This is the one that was there already: it comes into sight and lights up."""
         if song in self.rows:
-            if song not in self.seats:
-                self.list.reveal(self.rows[song])
-            self.rows[song].shine("butter")
+            self.list.reveal(self.rows[song])
+            self.rows[song].shine()
 
-    # ---------- who sits in a stripe ----------
-    def seat(self):
-        """The two songs that are being made, or are next. Who is done makes room for the next one, or goes when nothing gets in anybody's way."""
-        first = heapq.nsmallest(2, (s for s in self.songs.songs if s.busy), key=lambda s: (s.state != "working", s.turn))
-        new = [s for s in first if s not in self.seats]
-        for i, song in enumerate(self.seats):
-            if song and song not in first and (new or song.state == "cancelled" or self.may_move()):
-                self.take_seat(i, new.pop(0) if new else None)
-        for song in new:
-            self.take_seat(self.seats.index(None), song)
+    def refresh(self, *_):
+        """How many are done, or the folder, or a playlist is different."""
+        songs = self.songs
+        everything, now, reading = songs.totals(), songs.totals(songs.batch), any(p.reading for p in songs.lists)
+        busy = bool(everything.busy or reading)
+        part = now.fraction if now.busy else float(now.done > 0 and not reading)
+        self.tape.tell(part, f"{now.done:,} of {now.size:,}" if now.busy and now.size > 1 else "", busy and not songs.hold)
+        self.list.light.run(any(song.state == "working" and song.step != "downloading" for song in songs.batch))
+        words = "Cancel all" if reading or everything.busy and len(songs.songs) > 1 else "Clear list" if songs.songs and not busy else ""  # one song has its own Cancel
+        if words != self.all.text() or str(songs.folder) != self.folder.toolTip():
+            self.folder.tell(songs.folder_name, str(songs.folder))
+            self.turn(self.all, words, words)
+            self.all.setToolTip("Empties the list. Your MP3s stay in the folder." if words == "Clear list" else "")
+            self.place()
+        self.setWindowTitle(songs.title())
+        if self.taskbar:
+            self.taskbar.show(now.fraction, bool(songs.hold))
+        if self.question.isVisible():
+            self.question.tell() if everything.busy else self.question.answer_stay()
+        self.write()
 
-    def take_seat(self, i, song):
-        """The stripe's next song, or None. The one that was there goes to its place in the list. The keyboard stays with its song."""
-        old, self.seats[i], button = self.seats[i], song, self.flag.buttons[i]
-        if old:
-            row = self.rows[old]
-            self.landing.append((row, self.flag.y() + (self.sizes.thin * 3 // 2 if row.big else round(sum(self.flag.high[:i])) + self.sizes.thin // 2)))
-            row.big or row.shine(EMPTY[i])
-            if button.hasFocus():
-                row.button.setFocus(BY_KEY if button.ring else BY_ITSELF)
-        if song:
-            button.about(song), button.show()
-            if self.rows[song].button.hasFocus():
-                button.setFocus(BY_KEY if self.rows[song].button.ring else BY_ITSELF)
-        else:
-            self.put_away(button)
-        self.list.stale = True
+    def turn(self, button, meaning, words):
+        """Other words on a button, or none: then it goes, and the keyboard goes to the line first."""
+        if not words and button.hasFocus():
+            self.box.setFocus(BY_ITSELF)
+        button.mean(meaning, words)
+        button.setVisible(bool(words))
 
-    def may_move(self):
-        """Nothing moves away from under a pointer that's on its way to a button."""
-        at, now = QCursor.pos(), time.monotonic()
-        if at != self.pointer[0]:
-            self.pointer = at, now
-        area = QRect(0, self.flag.y(), self.width(), self.list.geometry().bottom() - self.flag.y())
-        if now - self.pointer[1] > 0.2 or not self.isActiveWindow() or not area.contains(self.mapFromGlobal(at)):
-            return True
-        self.later.start()
-        return False
+    def write(self, *_):
+        """The line under the link: the answer to what was just done, or else how the songs are doing. How many are done is on the tape already."""
+        songs, offer = self.songs, self.box.offer
+        now, note = songs.totals(songs.batch), songs.answer or songs.line()
+        if offer and note.about in ("reading", "count", "end", "new"):  # that can wait
+            note = engine.Note(offer.says if offer.vid else "", about="offer")
+        text, sign, strong, more, tint = note.text, "bad" * note.bad, False, "", "faded"
+        failed = f"{now.failed:,} didn't work." if now.failed and now.busy else ""
+        if note.about == "count":
+            text, more, tint = self.mixtape("working" if now.working else "waiting"), failed, "bad"
+            strong = bool(text)
+            if failed and not text:
+                text, sign, more = failed, "bad", ""
+        elif note.about == "hold":
+            more, tint = failed, "bad"
+        elif note.about == "end" and text:
+            sign, strong, more = "bad" if note.bad else "good", True, self.mixtape("saved", "failed")
+        if not text and not note.about == "offer":
+            text = "A song or a whole playlist" if songs.songs or songs.lists else "On YouTube, press Share, then Copy. Then press Paste here."
+        self.note = note
+        words = note.action if note.do != songs.open_folder else ""  # that button is there already
+        self.turn(self.action, (note.text, words) if words else None, words)
+        self.says.tell(text, sign, strong, more, tint)
+        self.place_says()
 
-    # ---------- where everything is ----------
-    def letters(self):
-        return look.font(32 if self.roomy else 22, wide=True)
+    def mixtape(self, *states):
+        """The name of the playlist these songs are from, if they're all from the same one."""
+        lists = {song.playlist for song in self.songs.batch if song.state in states}
+        return engine.cut(lists.pop().name, 60) if len(lists) == 1 and None not in lists else ""
 
-    def resizeEvent(self, _):
-        w, h = self.width(), self.height()
-        self.roomy, wide = h >= tall(420), w >= tall(520)
-        self.sizes = Sizes(*map(tall, ROOMY if self.roomy else LOW))
-        self.wide = min(w - (56 if wide else 40), tall(720))
-        self.left = (w - self.wide) // 8 * 4
-        self.heading = QRectF(self.left, 20 if self.roomy else 8, self.wide, tall(36 if self.roomy else 28))
-        y, high = int(self.heading.bottom()) + (8 if self.roomy else 4), self.sizes.box
-        go = math.ceil((max(wide_of(text, *self.go.letters()) for text in ("Get MP3", "Finish them")) + (40 if wide else 28)) / 4) * 4
-        self.box.setGeometry(self.left, y, self.wide - go - 8, high), self.go.setGeometry(self.left + self.wide - go, y, go, high)
-        top = y + high + tall(32) + (12 if self.roomy else 0)  # where the flag starts
-        self.thick = max(self.sizes.thin, min(tall(72), (h - top - self.foot() - tall(100)) // 12 * 4))
-        self.picture = min(7 * self.thick // 3, self.wide // 3) // 8 * 8
-        self.middle = 3 * (self.thick - self.sizes.thin) // 2  # of the picture of a song that's alone, once it's in the list
-        self.sheet.setGeometry(self.rect())
-        self.place_foot()
-        self.flag.sync()  # one song may have got the room to be big, or lost it
-        self.list.stale = True
-        self.arrange(glide=False)
-        self.question.setGeometry(self.rect()), self.question.resizeEvent(None)
-
-    def foot(self):
-        """How high the bottom line is."""
-        return tall(32) + (16 if self.roomy else 8)
-
-    def place_foot(self):
-        y, x, right = self.height() - self.foot() + (8 if self.roomy else 4), self.left, self.left + self.wide + 12
-        for button in self.open, self.change_folder, self.all:
-            button.resize(button.sizeHint())
-        self.all.move(right - self.all.width(), y)
-        text = f"Saves to {self.songs.folder_name}"
-        room = right - x - sum(button.width() for button in (self.open, self.change_folder, self.all)) - 24
-        wide = min(room, wide_of(text, 13) + 1)
-        self.place_name.setText(QFontMetricsF(look.font(13)).elidedText(text, Qt.TextElideMode.ElideRight, wide))
-        self.place_name.setToolTip(str(self.songs.folder)), self.place_name.setGeometry(x, y, wide, tall(32))
-        self.open.move(x + wide + 8, y), self.change_folder.move(self.open.x() + self.open.width() + 8, y)
-
-    def only_one(self):
-        """The one song there is, if it can be big: not when a whole playlist is coming, and a narrow window has no room for a long message."""
-        songs = self.songs.songs
-        if len(songs) == 1 and self.thick >= tall(44) and not any(p.reading for p in self.songs.lists):
-            return self.rows[songs[0]] if self.wide >= tall(480) or songs[0].state != "failed" and not self.flag.note.text else None
-
-    def arrange(self, glide=True):
-        """Works out where everything belongs, and lets it glide there."""
-        songs, list_, glide = self.songs.songs, self.list, glide and self.isVisible()
-        above, below = (8, 4) if self.roomy or self.answer.note.action else (0, 0)  # around its button
-        self.answer.setGeometry(self.left, self.box.y() + self.box.height() + above, self.wide, self.answer.needs()), self.answer.resizeEvent(None)
-        one = self.only_one()
-        if one and one is not self.alone:
-            self.alone, list_.stale = one, True
-            self.big = self.spread = 1.0 if one.at is None else 0.0  # a new one comes big, others grow
-        top = self.answer.y() + self.answer.height() + below
-        goal = Places(top, *self.flag.goals(one), 1.0 if one else 0.0, 1.0 if one and one.song in self.seats else 0.0)
-        if glide and goal == self.goal and not list_.stale:
-            return
-        new = bool(songs) and songs[0] not in self.seats and self.rows[songs[0]].at is None
-        self.was, self.goal, list_.stale = Places(*self.now[:4], self.big, self.spread) if glide else goal, goal, False
-        list_.lay(glide, sum(goal[:4]), self.landing, to_top=new)
-        self.landing = []
-        self.clock.jump(0.0)
-        self.step(0.0 if glide else 1.0)
-        glide and self.clock.to(1.0)
-
-    def step(self, t):
-        self.now = between(self.was, self.goal, t)
-        top, *self.flag.high, self.big, self.spread = self.now
-        bottom = round(top + sum(self.flag.high))
-        self.flag.setGeometry(0, round(top), self.width(), bottom - round(top))
-        self.list.setGeometry(0, bottom, self.width(), max(0, self.height() - self.foot() - bottom))
-        self.list.step(t), self.flag.place()
-        if self.alone:
-            self.alone.place_button(), self.alone.update()
-        if t == 1:
-            self.flag.shown = [song if song in self.seats else None for song in self.flag.shown]
-            self.alone = self.alone if self.big else None
-
-    def wheelEvent(self, e):
-        """The list also scrolls while the mouse is over the stripes: they can take more room than it has."""
-        self.list.wheelEvent(e)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.fillRect(self.rect(), C["shell"])
-        look.one_line(p, self.heading, "Paste a YouTube link", self.letters(), C["ink"])
+    def act(self):
+        """The button beside what's said."""
+        note = self.note
+        note.do()
+        if self.songs.answer is note:  # it has done its job. After the Undo of "Cancel all" the engine leaves it standing
+            self.songs.say("")
 
     # ---------- the keyboard ----------
-    def order(self):
-        """The songs from top to bottom, as they're seen."""
-        return [song for song in self.seats if song] + [row.song for row in self.list.rows]
-
-    def button_of(self, song):
-        return self.flag.buttons[self.seats.index(song)] if song in self.seats else self.rows[song].button
-
     def focus(self, song):
-        self.button_of(song).setFocus(BY_KEY)
-        if song not in self.seats:
-            self.list.reveal(self.rows[song])
+        self.rows[song].button.setFocus(BY_KEY)
+        self.list.reveal(self.rows[song])
 
-    def put_away(self, button):
-        """Hides a button. If it has the keyboard, that goes to the link box first: Qt would give it to the next song's Cancel."""
-        if button.hasFocus():
-            self.box.setFocus(BY_ITSELF)
-        button.hide()
-
-    def key_on(self, song, e):
+    def key_on(self, button, e):
         """The keys that work on a song. Returns True if it was one of them."""
-        order, key, page = self.order(), e.key(), max(1, self.list.height() // self.sizes.row - 1)
-        i, last = order.index(song), len(order) - 1
+        rows, row, song, key = self.list.rows, button.row, button.song, e.key()
+        if row not in rows:
+            return False
+        i, last, page = rows.index(row), len(rows) - 1, max(1, self.list.height() // tall(ROW) - 1)
         to = {Qt.Key.Key_Down: i + 1, Qt.Key.Key_Up: i - 1, Qt.Key.Key_PageDown: i + page, Qt.Key.Key_PageUp: max(0, i - page), Qt.Key.Key_Home: 0, Qt.Key.Key_End: last}.get(key)
         if to is not None:
-            self.box.setFocus(BY_ITSELF) if to < 0 else self.focus(order[min(to, last)])
+            self.box.setFocus(BY_ITSELF) if to < 0 else self.focus(rows[min(to, last)].song)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            (row.button if key == Qt.Key.Key_Left else row.more).setFocus(BY_KEY)
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):  # a Mac calls the second one delete
-            self.songs.act("cancel" if song.busy else "remove", song)
+            if not e.isAutoRepeat():  # one song each time
+                self.songs.act("cancel" if song.busy else "remove", song)
         elif e.matches(QKeySequence.StandardKey.Copy) and song.state == "saved":
             self.songs.act("copy", song)
         elif key == Qt.Key.Key_Menu or key == Qt.Key.Key_F10 and e.modifiers() == Qt.KeyboardModifier.ShiftModifier:
@@ -1176,37 +1057,41 @@ class Window(look.DropIn, QWidget):
         return True
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Down and self.order():  # from the link box into the songs
-            self.focus(self.order()[0])
+        offer = self.box.offer
+        if e.key() == Qt.Key.Key_Down and self.list.rows:  # from the line into the songs
+            self.focus(self.list.rows[0].song)
         elif e.key() == Qt.Key.Key_Escape and self.wrong:
             self.wrong = False
             self.box.setText(""), self.songs.say("")
+        elif e.key() == Qt.Key.Key_Escape and offer and offer.kind != "left":  # those would be gone for good
+            self.songs.turn_down()
         elif e.matches(QKeySequence.StandardKey.Undo):
             self.undo()
         else:
             super().keyPressEvent(e)
 
     def focusNextPrevChild(self, on):
-        """Tab goes from top to bottom, as it looks. All the songs are one stop: the one that had the keyboard last."""
-        now, order, blue = QApplication.focusWidget(), self.order(), self.flag.buttons[2]
-        song = self.last if self.last in order else order[0] if order else None
-        songs = ([self.button_of(song), blue] if song in self.seats else [blue, self.button_of(song)]) if song else [blue]
-        stops = [x for x in (self.box, self.box.no, self.go, self.answer.button, *songs, self.open, self.change_folder, self.all) if x.isVisible()]
+        """Tab goes from top to bottom, as it looks. All the songs are one stop, and the dots behind it: the song that had the keyboard last."""
+        now, row = QApplication.focusWidget(), self.rows.get(self.last) or next(iter(self.list.rows), None)
+        stops = [x for x in (self.box, self.go, self.action, self.no, self.open, self.change_folder, self.all, *((row.button, row.more) if row else ())) if x.isVisible()]
         at = stops.index(now) if now in stops else -1
         stop = stops[(at + (1 if on else -1)) % len(stops)]
-        self.focus(song) if song and stop is self.button_of(song) else stop.setFocus(BY_KEY if on else Qt.FocusReason.BacktabFocusReason)
+        if row and stop in (row.button, row.more):
+            self.list.reveal(row)
+        stop.setFocus(BY_KEY if on else Qt.FocusReason.BacktabFocusReason)
         return True
 
     def menu(self, song, at=None):
-        """What can be done with a song, where the mouse is. From the keyboard it opens below the song's button."""
-        menu, button = look.dress_menu(QMenu(self)), self.button_of(song)
+        """What can be done with a song: where the mouse is, or under this button. From the keyboard it opens under the song's own."""
+        menu, mouse = look.dress_menu(QMenu(self)), isinstance(at, QPoint)
         for key, words in self.songs.actions(song):
             menu.addAction(words, lambda key=key: self.songs.act(key, song))
-        menu.popup(at or button.mapToGlobal(button.rect().bottomLeft()))
-        if not at:
+        button = at if at and not mouse else self.rows[song].button
+        menu.popup(at if mouse else button.mapToGlobal(QPoint(button.width() - 4 - menu.sizeHint().width(), button.height() - 2)))  # their right edges in line
+        if not mouse and button.ring:
             menu.setActiveAction(menu.actions()[0])
 
-    # ---------- the folder, the whole list, closing ----------
+    # ---------- the folder, and the whole list ----------
     def ask_folder(self):
         ask = QFileDialog(self, "Where should songs go?", str(self.songs.folder))
         ask.setFileMode(QFileDialog.FileMode.Directory), ask.setOption(QFileDialog.Option.ShowDirsOnly)
@@ -1215,7 +1100,7 @@ class Window(look.DropIn, QWidget):
         ask.open()
 
     def all_of_them(self):
-        self.songs.cancel_all() if self.all.meaning == "cancel" else self.songs.clear()
+        self.songs.cancel_all() if self.all.meaning == "Cancel all" else self.songs.clear()
 
 
 def menu_bar(window):

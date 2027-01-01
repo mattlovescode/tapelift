@@ -12,7 +12,7 @@ from pathlib import Path
 
 import PySide6
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QDrag, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QDrag, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QTextLayout, QTextOption
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
 
 import system
@@ -22,16 +22,12 @@ STRIPES = [QColor(c) for c in ("#ff5a1f", "#ffc53d", "#2447f5")]  # from top to 
 
 # name       light      dark       what it's for
 COLORS = """
-shell        #e8ebf0    #12141c    the window itself
-paper        #ffffff    #1c1f2b    a surface with things on it
+shell        #e8ebf0    #2a2e3b    what the cassette lies on
+paper        #ffffff    #1c1f2b    its label, and the card with the songs
 over         #f1f3f7    #252939    a song with the mouse on it
-peach        #ffe2d7    #421b0e    the part of the orange stripe that's still to come
-butter       #fff0c8    #3d2e0a    the same in yellow
-sky          #dbe1fd    #181f56    and in blue
-label        #ffffff    #14161f    a button on a stripe, with `on label` text
-label over   #f1f3f7    #323748
-on label     #14161f    #f2f4f8
-edge         #71829f    #666f91    edges people do have to see: the link box, an outlined button, the scroll bar (3 to 1)
+held         #e8ebf0    #2b3042    the song that has the keyboard
+rule         #cfd5df    #323748    lines nobody has to see
+edge         #71829f    #666f91    edges people do have to see: an outlined button, the scroll bar (3 to 1)
 ink          #14161f    #f2f4f8    text
 faded        #565e70    #a0a8ba    less important text (4.5 to 1)
 blue         #2447f5    #3f5efb    the one main button, with `on blue` text
@@ -39,9 +35,18 @@ blue over    #1636d6    #3150ea    the same with the mouse over it
 on blue      #ffffff    #ffffff
 link         #2447f5    #8fa2ff    words you can press
 ring         #2447f5    #a9b8ff    the ring around what has the keyboard
-track        #e8ebf0    #323748    what you can press, with the mouse over it
+track        #e8ebf0    #323748    what you can press, with the mouse over it, and the way a song still has to go
+progress     #f54100    #ff5a1f    the way it has gone
 good         #0a7347    #5fd6a0    words for what went well
 bad          #c2261b    #ff9b8f    words for what didn't
+case         #14161f    #0a0b10    the cassette itself, black like on the banner
+case text    #a0a8ba    #a0a8ba    words on it
+case link    #a3b3ff    #a3b3ff    words on it you can press
+case over    #2a2e3f    #242838    the same with the mouse over them
+case ring    #a9b8ff    #a9b8ff
+tape         #5c4033    #5c4033    the tape behind the cassette's window
+no tape      #33251e    #2b2019    the same window where there's none yet
+hub          #ffffff    #f2f4f8    what it's wound on, and the number between them
 """
 TABLE = {line[:13].strip(): line[13:].split()[:2] for line in COLORS.strip().splitlines()}
 C = {name: QColor(light) for name, (light, _) in TABLE.items()}  # the colors of now. Always read them from here while painting
@@ -62,10 +67,10 @@ def follow_colors(app, changed=lambda: None):
         palette, dark, last[0] = QPalette(), app.styleHints().colorScheme() == Qt.ColorScheme.Dark, more_contrast()
         C.update({name: QColor(both[dark]) for name, both in TABLE.items()})
         if last[0] and system.WINDOWS:
-            for names, number in (("shell,paper,over,track,peach,butter,sky,label,label over", 5), ("ink,faded,edge,good,bad,on label", 8), ("link", 26), ("blue,blue over,ring", 13), ("on blue", 14)):
+            for names, number in (("shell,paper,over,held,track,case,case over,tape,no tape", 5), ("ink,faded,rule,edge,good,bad,case text,hub", 8), ("link,case link", 26), ("blue,blue over,ring,case ring,progress", 13), ("on blue", 14)):
                 C.update({name: theirs(number) for name in names.split(",")})
         elif last[0]:
-            C.update(edge=C["faded"], faded=C["ink"])
+            C.update(edge=C["faded"], faded=C["ink"], **{"rule": C["edge"], "case text": C["hub"]})
         for role, name in ((QPalette.ColorRole.Window, "shell"), (QPalette.ColorRole.Base, "paper"), (QPalette.ColorRole.AlternateBase, "shell"), (QPalette.ColorRole.Button, "paper"), (QPalette.ColorRole.ToolTipBase, "paper"),
                            (QPalette.ColorRole.WindowText, "ink"), (QPalette.ColorRole.Text, "ink"), (QPalette.ColorRole.ButtonText, "ink"), (QPalette.ColorRole.ToolTipText, "ink"), (QPalette.ColorRole.PlaceholderText, "faded"),
                            (QPalette.ColorRole.Highlight, "blue"), (QPalette.ColorRole.HighlightedText, "on blue"), (QPalette.ColorRole.Link, "link"), (QPalette.ColorRole.Mid, "edge")):
@@ -82,13 +87,14 @@ def follow_colors(app, changed=lambda: None):
     swap()
 
 
-def title_bar(window):
-    """On Windows 11 the title bar gets the window's own color. Call it once the window is shown, and when the colors change."""
+def title_bar(window, ground, words):
+    """On Windows 11 the title bar gets a color of ours. Call it once the window is shown, and when the colors change."""
     if system.WINDOWS:
         plain, handle = system.wishes()[2], ctypes.c_void_p(int(window.winId()))
-        for what, color in (35, C["shell"]), (36, C["ink"]):
-            value = ctypes.c_uint(0xFFFFFFFF if plain else color.red() | color.green() << 8 | color.blue() << 16)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, what, ctypes.byref(value), 4)  # Windows 10 doesn't know these, and nothing happens
+        for what, value in (20, ground.lightness() < 128), (35, ground), (36, words):  # its buttons dark or light, the bar, the words on it
+            if isinstance(value, QColor):
+                value = 0xFFFFFFFF if plain else value.red() | value.green() << 8 | value.blue() << 16
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, what, ctypes.byref(ctypes.c_uint(value)), 4)  # Windows 10 doesn't know these, and nothing happens
 
 
 # ---------- letters ----------
@@ -135,11 +141,44 @@ def wide_of(text, pixels, weight=500, wide=False):
     return math.ceil(QFontMetricsF(font(pixels, weight, wide)).horizontalAdvance(text))
 
 
+def fitting(text, pixels, room, least=14):
+    """The size in which the big letters fit on one line: this, or smaller."""
+    return next((px for px in range(pixels, least, -1) if wide_of(text, px, wide=True) <= room), least)
+
+
 @functools.lru_cache(5000)
-def high_of(text, pixels, weight, width):
-    """How high the text gets when it wraps at this width. At least one line."""
-    flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute | Qt.TextFlag.TextWordWrap
-    return math.ceil(QFontMetricsF(font(pixels, weight)).boundingRect(QRectF(0, 0, max(1, width), 9999), int(flags), text or " ").height())
+def name_lines(text, pixels, weight, room, most=2):
+    """A name on one line, or on up to `most` if it's long, and if it had to be cut even so."""
+    letters, rest, lines = font(pixels, weight), " ".join(text.split()), []
+    measure, wrap = QFontMetricsF(letters), QTextOption()
+    wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    while len(lines) < most - 1 and measure.horizontalAdvance(rest) > room:
+        layout = QTextLayout(rest, letters)
+        layout.setTextOption(wrap)
+        layout.beginLayout()
+        line = layout.createLine()
+        line.setLineWidth(max(1, room))
+        layout.endLayout()
+        raw, end = rest.encode("utf-16-le"), 2 * line.textLength()  # Qt counts like this: an emoji is two
+        lines.append(raw[:end].decode("utf-16-le").rstrip())
+        rest = raw[end:].decode("utf-16-le").lstrip()
+    last = measure.elidedText(rest, Qt.TextElideMode.ElideRight, max(1, room))
+    return (*lines, last), last != rest
+
+
+@functools.lru_cache(5000)
+def sentence_lines(text, pixels, weight, room):
+    """What we say ourselves, on as many lines as it needs: it's never cut. Two break where a sentence ends if that fits, or else about in the middle."""
+    def wide(words):
+        return wide_of(words, pixels, weight)
+    if wide(text) <= room:
+        return text,
+    words = text.split(" ")
+    ways = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    if fits := [way for way in ways if max(map(wide, way)) <= room]:
+        return min(fits, key=lambda way: (way[0][-1] not in ".,", abs(wide(way[0]) - wide(way[1]))))
+    first = max((way for way in ways if wide(way[0]) <= room), key=lambda way: len(way[0]), default=(text, ""))
+    return first[0], *(sentence_lines(first[1], pixels, weight, room) if first[1] else ())
 
 
 def one_line(p, rect, text, letters, color):
@@ -177,9 +216,10 @@ def card(p, widget, rect, radius, fill=None, line=None, thick=1):
     p.drawRoundedRect(r, radius, radius)
 
 
+@functools.lru_cache(300)
 def cover(jpeg, width, height, radius, dpr):
     """A song's picture (the bytes in song.cover) with round corners, cut to fit, as a QPixmap. None if it's broken.
-    Takes a fifth of a millisecond: make it once for each size and screen (dpr = widget.devicePixelRatioF()) and keep it."""
+    The ones that were seen last are kept: dpr = widget.devicePixelRatioF()."""
     image = QImage.fromData(jpeg) if jpeg else QImage()
     if image.isNull():
         return None
@@ -199,11 +239,30 @@ def cover(jpeg, width, height, radius, dpr):
     return done
 
 
-def triangle(p, x, y, color):
-    """Play. y is its middle."""
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(color)
-    p.drawPolygon(QPolygonF([QPointF(x, y - 6), QPointF(x + 10, y), QPointF(x, y + 6)]))
+def sign(p, what, x, y, color, ground=None):
+    """The small signs, all with the same round pen and 16 wide. x is where they start and y their middle. `ground` is what a warning lies on."""
+    if what == "bad":
+        return warning(p, x, y, color, ground)
+    p.save(), p.translate(x, y - 8)
+    p.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if what == "play":
+        p.setBrush(color)
+        p.drawPolygon(QPolygonF([QPointF(4.5, 2.8), QPointF(13, 8), QPointF(4.5, 13.2)]))
+    elif what == "again":
+        p.drawArc(QRectF(2, 2, 12, 12), round(-19.5 * 16), round(-295.5 * 16))
+        p.drawPolyline(QPolygonF([QPointF(12.3, 3.7), QPointF(15.3, 6.7), QPointF(15.3, 2.7)])), p.drawLine(QPointF(15.3, 6.7), QPointF(11.3, 6.7))
+    elif what == "good":
+        p.drawPolyline(QPolygonF([QPointF(2.5, 8.5), QPointF(6.5, 12.5), QPointF(13.5, 4)]))
+    elif what == "remove":
+        p.drawLine(QPointF(4, 8), QPointF(12, 8))
+    elif what == "cancel":
+        p.drawLine(QPointF(4, 4), QPointF(12, 12)), p.drawLine(QPointF(12, 4), QPointF(4, 12))
+    else:  # more
+        p.setPen(Qt.PenStyle.NoPen), p.setBrush(color)
+        for dot in 2, 8, 14:
+            p.drawEllipse(QPointF(dot, 8), 1.75, 1.75)
+    p.restore()
 
 
 def shade(color, strong):
@@ -213,17 +272,12 @@ def shade(color, strong):
     return color
 
 
-def corner(size):
-    """How round a picture of this size is."""
-    return 8 if size > 100 else 4
-
-
 def no_cover(p, r, ink):
     """In the place of a picture that isn't there yet, or never comes: the window of a cassette."""
     size, hole = r.width(), QPainterPath()
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(shade(ink, 0.12))
-    p.drawRoundedRect(r, corner(size), corner(size))
+    p.drawRoundedRect(r, 4, 4)
     hole.addRoundedRect(QRectF(r.center().x() - size * 0.3, r.center().y() - size * 0.13, size * 0.6, size * 0.26), size * 0.13, size * 0.13)
     for side in -1, 1:
         hole.addEllipse(r.center() + QPointF(side * size * 0.17, 0), size * 0.07, size * 0.07)
@@ -385,10 +439,12 @@ class LinkBox(QLineEdit):
     def keyPressEvent(self, e):
         if e.matches(QKeySequence.StandardKey.Undo) and not self.isUndoAvailable():
             e.ignore()  # the window may have something to undo
-        elif not e.matches(QKeySequence.StandardKey.Paste):
-            super().keyPressEvent(e)
-        elif not e.isAutoRepeat():
+        elif e.isAutoRepeat() and (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or e.matches(QKeySequence.StandardKey.Paste)):
+            pass  # held down a moment too long
+        elif e.matches(QKeySequence.StandardKey.Paste):
             self.pasted(system.clipboard().text())
+        else:
+            super().keyPressEvent(e)
 
     def contextMenuEvent(self, e):
         menu = self.createStandardContextMenu()
@@ -411,67 +467,81 @@ def dress_menu(menu):
 
 
 class Button(Press):
-    """Every button here. kind: "blue" is the one next step, "label" stands on a stripe, "line" has an edge, "words" is only its words.
+    """Every button here. kind: "blue" is the one next step, "line" the other answer, "pill" belongs to a song, "words" is only its words. Around all
+    but the last there are 4 pixels for the ring. on="case ": it stands on the cassette and not on white.
     `does` is called when it's pressed. When it starts to mean something else, it doesn't listen for half a second: who wanted to cancel shouldn't start the music."""
 
-    def __init__(self, parent, text="", does=lambda: None, kind="words", color="link", icon=""):
+    def __init__(self, parent, text="", does=lambda: None, kind="words", on="", sign=""):
         super().__init__(parent, text)
-        self.does, self.kind, self.color, self.icon, self.meaning, self.deaf_until, self.big, self.seen = does, kind, color, icon, None, 0.0, False, None
+        self.does, self.kind, self.on, self.sign, self.meaning, self.deaf_until = does, kind, on, sign, None, 0.0
+        self.quiet = False  # a pill without its edge and without color, until the mouse or the keyboard is on it
         self.clicked.connect(self.obey)
 
+    @property
+    def deaf(self):
+        return time.monotonic() < self.deaf_until
+
     def obey(self):
-        if time.monotonic() > self.deaf_until:
+        if not self.deaf:
             self.does()
 
-    def mean(self, meaning, text, name=""):
-        """What it's about from now on: anything that can be compared, its words, and its name for screen readers."""
+    def mean(self, meaning, text, name="", sign=""):
+        """What it's about from now on: anything that can be compared, its words, its name for screen readers, and its sign."""
         if meaning != self.meaning:
-            self.deaf_until, self.meaning = time.monotonic() + 0.5 if self.meaning else 0.0, meaning
+            if self.meaning and meaning:
+                self.deaf_until = time.monotonic() + 0.5
+                QTimer.singleShot(510, self.update)
+            self.meaning = meaning
         if text != self.text():
             self.setText(text)
         if (name or text) != self.accessibleName():
             self.setAccessibleName(name or text)
+        if sign != self.sign:
+            self.sign = sign
+            self.update()
 
     def letters(self):
         """How big and how strong."""
-        return (16, 700) if self.kind == "blue" else (15 if self.big else 13, 600)
+        return {"blue": (16, 700), "line": (15, 600)}.get(self.kind, (13, 600))
 
     def sizeHint(self):
-        wide = wide_of(self.text(), *self.letters()) + (16 if self.icon == "play" else 0)
-        return QSize(math.ceil((wide + (32 if self.big else 24)) / 4) * 4, tall(40 if self.big else 32))
+        wide, sign = wide_of(self.text(), *self.letters()), 20 * bool(self.sign and self.text())
+        if self.kind == "words":
+            return QSize(math.ceil(wide) + 16, tall(32))
+        if not self.text():  # only a sign, in a circle
+            return QSize(tall(32) + 8, tall(32) + 8)
+        return QSize(math.ceil((wide + sign + (24 if self.kind == "pill" else 32)) / 4) * 4 + 8, tall(36 if self.kind == "pill" else 44) + 8)
 
     def paintEvent(self, _):
         p, r, over = QPainter(self), QRectF(self.rect()), self.underMouse() or self.isDown()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self.seen:  # only this part of it: its stripe is still opening
-            p.setClipRect(self.seen)
+        inner = r if self.kind == "words" else r.adjusted(4, 4, -4, -4)
+        round_ = {"blue": 8, "line": 8, "words": 6}.get(self.kind, inner.height() / 2)
+        if self.ring:
+            card(p, self, r, round_ + (0 if self.kind == "words" else 4), None, C[self.on + "ring"], 2)
+        color = C["on blue" if self.on and getattr(self.window(), "over", False) else self.on + "link"]
         if self.kind == "blue":
-            card(p, self, r, 8, C["blue over" if over else "blue"])
-        elif self.kind == "label":
-            card(p, self, r, 6, C["label over" if over else "label"])
-        elif self.kind == "line":
-            card(p, self, r, 6, C["over" if over else "paper"], C["edge"])
-        elif over:
-            card(p, self, r, 6, C["track"])
-        if self.ring:  # inside what's filled: around it, blue on a blue stripe wouldn't show
-            inside = {"blue": 4, "label": 3}.get(self.kind, 0)
-            card(p, self, r.adjusted(inside, inside, -inside, -inside), 4 if inside else 5, None, C[{"blue": "on blue", "label": "on label"}.get(self.kind, "ring")], 2)
-        color = C[{"blue": "on blue", "label": "on label"}.get(self.kind, self.color)]
+            card(p, self, inner, round_, C["blue over" if over else "blue"])
+            color = C["on blue"]
+        elif self.kind == "words":
+            if over and not self.ring:
+                card(p, self, inner, round_, C[self.on + "over"] if self.on else C["track"])
+        else:
+            quiet = self.quiet and not over and not self.hasFocus()
+            card(p, self, inner, round_, C["track"] if over else None, None if quiet or self.meaning == "more" else C["edge"])
+            if self.kind == "line" or self.meaning in ("cancel", "remove", "more"):
+                color = C["ink" if over or self.kind == "line" else "faded"]
+        if self.deaf:
+            p.setOpacity(0.4)
+        text = self.text()
+        if self.sign:
+            x = inner.center().x() - (wide_of(text, *self.letters()) / 2 + 10 if text else 8)
+            sign(p, self.sign, x, inner.center().y(), color)
+            inner.setLeft(x + 20)
         p.setFont(font(*self.letters()))
         p.setPen(color)
-        if self.icon == "dots":
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color)
-            for side in -6, 0, 6:
-                p.drawEllipse(r.center() + QPointF(side, 0), 1.75, 1.75)
-        elif self.icon == "play":
-            x, y = r.center().x() - wide_of(self.text(), *self.letters()) / 2 - 8, r.center().y()
-            triangle(p, x, y, color)
-            r.setLeft(x + 16)
-            p.setPen(color)
-            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
-        else:
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+        if text:
+            p.drawText(inner, (Qt.AlignmentFlag.AlignLeft if self.sign else Qt.AlignmentFlag.AlignHCenter) | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 class Bar(QWidget):
@@ -498,9 +568,12 @@ class Bar(QWidget):
         card(p, self, QRectF(self.width() - wide - 4, y, wide, long), wide / 2, C["edge"])
 
     def mousePressEvent(self, e):
-        y, long = self.handle()
-        self.held = e.position().y() - y if y <= e.position().y() <= y + long else long / 2
-        self.mouseMoveEvent(e)
+        y, (top, long) = e.position().y(), self.handle()
+        if not top <= y <= top + long:  # what's here in the whole list comes into the middle
+            page, most = self.bar.pageStep(), self.bar.maximum()
+            self.bar.setValue(round((y - 4) / max(1, self.height() - 8) * (page + most) - page / 2))
+        self.held = y - self.handle()[0]
+        self.update()
 
     def mouseMoveEvent(self, e):
         if self.held is not None:

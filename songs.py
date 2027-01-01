@@ -242,10 +242,10 @@ class Songs(QObject):
             self.propose(None)
         elif len(found) > 1:
             if not self.offer or list(self.offer.links) != found:
-                self.propose(Offer("several", f"The {len(found)} links you copied", links=found))
+                self.propose(Offer("several", f"The {len(found)} links you copied", links=found, yes="Get MP3s"))
         elif not self.offer or (self.offer.kind, self.offer.vid) != found[0]:
             kind, code = found[0]
-            self.propose(Offer(kind, "The playlist you copied" if kind == "playlist" else "The link you copied", code, links=found))
+            self.propose(Offer(kind, "The playlist you copied", code, links=found, yes="Get MP3s") if kind == "playlist" else Offer(kind, "The link you copied", code, links=found))
             self.names.put((0, next(self.numbers), self.offer))
         if self.offer:
             self.offer.text = text
@@ -254,7 +254,7 @@ class Songs(QObject):
         if offer or self.offer:
             self.offer = offer
             self.offered.emit(offer)
-            if offer and self.answer and self.answer.about == "link":  # the next link is here, so the last one doesn't matter any more
+            if offer and self.answer and (self.answer.about == "link" or not self.answer.action):  # that was about something else
                 self.forget_answer()
             if offer and not offer.looking:  # a song or a playlist gets its name first
                 self.tell_offer()
