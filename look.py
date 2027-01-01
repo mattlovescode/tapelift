@@ -88,13 +88,15 @@ def follow_colors(app, changed=lambda: None):
 
 
 def title_bar(window, ground, words):
-    """On Windows 11 the title bar gets a color of ours. Call it once the window is shown, and when the colors change."""
+    """On Windows 11 and on a Mac the title bar gets a color of ours. Call it once the window is shown, and when the colors change."""
     if system.WINDOWS:
         plain, handle = system.wishes()[2], ctypes.c_void_p(int(window.winId()))
         for what, value in (20, ground.lightness() < 128), (35, ground), (36, words):  # its buttons dark or light, the bar, the words on it
             if isinstance(value, QColor):
                 value = 0xFFFFFFFF if plain else value.red() | value.green() << 8 | value.blue() << 16
             ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, what, ctypes.byref(ctypes.c_uint(value)), 4)  # Windows 10 doesn't know these, and nothing happens
+    elif system.MAC and QApplication.platformName() == "cocoa":
+        system.mac_bar(window, ground)
 
 
 # ---------- letters ----------

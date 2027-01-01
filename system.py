@@ -166,15 +166,27 @@ def windows_wishes():
     return not moves.value, min(max(bigger, 1.0), 2.25), bool(contrast.flags & 1)
 
 
-def mac_wishes():
+def mac(target, name, gives=ctypes.c_void_p, *values):
+    """Asks something of a thing in macOS itself, or of a class by its name. Each value comes with its kind."""
     objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
     objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    ask = ctypes.CFUNCTYPE(gives, ctypes.c_void_p, ctypes.c_void_p, *values[::2])(("objc_msgSend", objc))
+    return ask(objc.objc_getClass(target) if isinstance(target, bytes) else target, objc.sel_registerName(name), *values[1::2])
 
-    def ask(target, name, kind):
-        return ctypes.CFUNCTYPE(kind, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))(target, objc.sel_registerName(name))
 
-    space = ask(objc.objc_getClass(b"NSWorkspace"), b"sharedWorkspace", ctypes.c_void_p)
-    return ask(space, b"accessibilityDisplayShouldReduceMotion", ctypes.c_bool), 1.0, ask(space, b"accessibilityDisplayShouldIncreaseContrast", ctypes.c_bool)
+def mac_wishes():
+    space = mac(b"NSWorkspace", b"sharedWorkspace")
+    return mac(space, b"accessibilityDisplayShouldReduceMotion", ctypes.c_bool), 1.0, mac(space, b"accessibilityDisplayShouldIncreaseContrast", ctypes.c_bool)
+
+
+def mac_bar(window, ground):
+    """The title bar gets this color, and its words and buttons the ones that go with it."""
+    it, number = mac(ctypes.c_void_p(int(window.winId())), b"window"), ctypes.c_double
+    color = mac(b"NSColor", b"colorWithSRGBRed:green:blue:alpha:", ctypes.c_void_p, number, ground.redF(), number, ground.greenF(), number, ground.blueF(), number, 1.0)
+    name = ctypes.c_void_p.in_dll(ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit"), "NSAppearanceNameDarkAqua" if ground.lightness() < 128 else "NSAppearanceNameAqua")
+    mac(it, b"setAppearance:", None, ctypes.c_void_p, mac(b"NSAppearance", b"appearanceNamed:", ctypes.c_void_p, ctypes.c_void_p, name))
+    mac(it, b"setBackgroundColor:", None, ctypes.c_void_p, color)
+    mac(it, b"setTitlebarAppearsTransparent:", None, ctypes.c_bool, True)
 
 
 def linux_wishes():
