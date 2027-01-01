@@ -677,7 +677,7 @@ class Question(QWidget):
             self.focusNextPrevChild(True)
 
     def focusNextPrevChild(self, _):
-        (self.stop if self.stay.hasFocus() else self.stay).setFocus(BY_KEY)
+        (self.stop if self.window_.focusWidget() is self.stay else self.stay).setFocus(BY_KEY)
         return True
 
 
@@ -948,6 +948,8 @@ class Window(look.DropIn, QWidget):
     def remove(self, songs):
         order, gone = [row.song for row in self.list.rows], set(songs)
         held = getattr(self.focusWidget(), "song", None)
+        if getattr(self.question.before, "song", None) in gone:
+            self.question.before = None
         if held in gone:  # the keyboard goes to the next one that stays. Before the button goes: Qt would hand it to some other song's
             i = order.index(held)
             stay = [song for song in order[i:] + order[i::-1] if song not in gone]
@@ -993,7 +995,7 @@ class Window(look.DropIn, QWidget):
 
     def turn(self, button, meaning, words):
         """Other words on a button, or none: then it goes, and the keyboard goes to the line first."""
-        if not words and button.hasFocus():
+        if not words and self.focusWidget() is button:  # also when the window isn't in front
             self.box.setFocus(BY_ITSELF)
         button.mean(meaning, words)
         button.setVisible(bool(words))

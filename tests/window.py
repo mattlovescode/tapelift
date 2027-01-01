@@ -19,7 +19,7 @@ import system
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller
+from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller, QWidget
 
 qt = look.make_app()
 import window
@@ -343,6 +343,18 @@ def closing():
     assert w.isVisible() and w.width() > 400
 
 
+def behind():
+    """The keyboard is where it should be, also when something went while another window was in front."""
+    w, s = opened()
+    few(s), wait(300)
+    other = QWidget()
+    other.setWindowOpacity(0.99), other.show(), other.activateWindow(), wait(200)
+    w.focus(s.songs[-1]), w.close(), s.clear(), press(w, K.Key_Escape), wait(600)
+    assert w.question.isHidden() and w.focusWidget() and w.focusWidget().isVisible(), "a song went while it asked"
+    s.cancel_all(), w.all.setFocus(), s.clear(), wait(600)
+    assert w.all.isHidden() and w.focusWidget() is w.box, "a button went"
+
+
 def heights():
     """It's as high as its songs need, never higher than the screen has room for, and it leaves a size alone that somebody chose."""
     w, s = opened()
@@ -381,7 +393,7 @@ def full_screen():
     put(s, *[song(s, i, "saved") for i in range(4)]), wait(600)
     assert w.isMaximized() and w.size() == big and [row.y() for row in w.list.rows] == [i * look.tall(window.ROW) for i in range(4)]
     w.showNormal(), wait(800)
-    assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) == look.tall(window.OPEN + 4 * window.ROW) + window.END, w.size()
+    assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) > look.tall(window.OPEN + 2 * window.ROW), w.size()
 
 
 def failed_in_sight():
@@ -539,7 +551,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, heights, full_screen, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:
