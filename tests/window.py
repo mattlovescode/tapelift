@@ -16,7 +16,7 @@ import fake
 import look
 import songs as engine
 import system
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller, QWidget
@@ -91,7 +91,11 @@ def name(b):
 
 
 def button(w, start):
-    return next(b for b in buttons(w) if name(b).startswith(start))
+    """It may still be gliding in."""
+    def there():
+        return next((b for b in buttons(w) if name(b).startswith(start)), None)
+    until(there)
+    return there()
 
 
 WAYLAND = qt.platformName() == "wayland"
@@ -157,6 +161,18 @@ def links():
     assert len(s.songs) == 7 and w.box.selectedText() == "https://youtu.be/abc https://vimeo.com/1" and w.says.text == "Added 2 songs. 2 links didn't work." and w.says.sign == "bad", "the ones that are no good stay on the line"
     press(w, K.Key_Escape)
     assert not w.box.text() and not w.says.sign
+    board.setText(link(12)), w.look_at_clipboard(), press(w, K.Key_Space)
+    assert w.box.offer and not w.box.text(), "Space doesn't take away what's offered"
+    QTest.keyClicks(w.box, "lighthouse ada winter")
+    assert w.go.text() == "Get MP3" and w.no.isHidden()
+    board.setText(link(13)), w.look_at_clipboard()
+    assert w.box.offer and not w.box.text(), "words that are no link don't hide the one that was copied"
+    press(w, K.Key_Escape), QTest.keyClicks(w.box, "lighthouse"), w.look_at_clipboard()
+    assert w.box.text() == "lighthouse", "they stay if nothing new was copied"
+    w.box.setText(""), s.turn_down(), board.clear(), w.go.click()
+    assert w.says.text.startswith("No link copied yet"), w.says.text
+    board.setText("https://www.youtube.com/results?search_query=lighthouse"), w.look_at_clipboard()
+    assert not w.says.sign, "that isn't true any more"
 
 
 def last_time():
@@ -218,7 +234,7 @@ def keyboard():
     trail = [here()]
     for key in K.Key_Down, K.Key_Down, K.Key_End, K.Key_Home, K.Key_Up:
         press(w, key), trail.append(here())
-    assert trail == ["Cancel, Paper Boats by Lena Fox", "Cancel, Night Bus Home by The Ordinary Days", "Play, Sugar in the Gas Tank by Rosie and the Rockets", "Play, Cold Pizza, Warm Heart by Saturday Club", "Cancel, Paper Boats by Lena Fox", "YouTube link"], trail
+    assert trail == ["Cancel, Paper Boats by Lena Fox", "Cancel, Night Bus Home by The Ordinary Days", "Play, Sugar in the Gas Tank by Rosie and the Rockets, Saved", "Play, Cold Pizza, Warm Heart by Saturday Club, Saved", "Cancel, Paper Boats by Lena Fox", "YouTube link"], trail
     press(w, K.Key_Down), press(w, K.Key_Tab)
     assert here() == "More, Paper Boats by Lena Fox", "the dots come after the button"
     press(w, K.Key_Tab)
@@ -235,14 +251,21 @@ def keyboard():
     assert "again, Paper Boats" in here(), here()
     w.focus(c), press(w, K.Key_Delete), wait(300)
     assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here(), here()
+    press(w, K.Key_Z, CTRL), wait(300)
+    assert has_keyboard(w).song is c and has_keyboard(w).keys, "what comes back has the keyboard"
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
     assert [what for what, _ in fake.OPENED] == ["copy", "play"], fake.OPENED
-    press(w, K.Key_F10, Qt.KeyboardModifier.ShiftModifier), wait(100)
-    menu = menu_of(w)
-    assert menu and [x.text() for x in menu.actions()][:2] == ["Play", system.SHOW]
-    menu.close(), wait(50)
+    for key in None, K.Key_Right:
+        key and press(w, key)
+        press(w, K.Key_F10, Qt.KeyboardModifier.ShiftModifier), wait(100)
+        menu = menu_of(w)
+        assert menu and [x.text() for x in menu.actions()][:2] == ["Play", system.SHOW]
+        assert menu.activeAction() is menu.actions()[0] or not w.isActiveWindow(), "the first one is marked"
+        menu.close(), wait(50)
     w.focus(e)
-    assert has_keyboard(w).accessibleDescription() == s.says(e), "why it didn't work"
+    assert s.says(e) in here(), "why it didn't work"
+    w.paste(link(50))
+    assert here() == "YouTube link", "what's new comes into sight, and the song that had the keyboard may go out of it"
     put(s, *[song(s, i, "saved") for i in range(6, 40)]), wait(400)
     bar, far = w.list.verticalScrollBar(), 20 * look.tall(window.ROW)
     bar.setValue(far), w.list.touched(), w.all.setFocus(), press(w, K.Key_Tab), wait(200)
@@ -298,7 +321,39 @@ def mouse():
     QTest.mouseClick(row.more, LEFT), wait(50)
     menu = menu_of(w)
     assert menu and len(menu.actions()) > 4, "the dots open the menu"
-    menu.close()
+    menu.close(), fake.OPENED.clear()
+    QTest.mouseDClick(row, Qt.MouseButton.RightButton, pos=QPoint(200, 20))
+    QTest.mouseClick(w.list.bar, Qt.MouseButton.RightButton, pos=QPoint(6, 200))
+    bar, high = w.list.verticalScrollBar(), look.tall(window.ROW)
+    assert not fake.OPENED and bar.value() == 0, "the other buttons of a mouse do nothing here"
+    b = w.rows[s.songs[4]].button
+    QTest.mouseClick(b, LEFT), wait(900), QTest.mouseClick(b, LEFT)
+    assert fake.OPENED == [("play", s.songs[4].path)], f"a player takes a moment to open, and the song doesn't start twice: {fake.OPENED}"
+
+    def turn(on, by):
+        QTest.wheelEvent(w.windowHandle(), QPointF(on.mapTo(w, on.rect().center())), QPoint(0, by)), wait(50)
+        until(lambda: w.list.roll.state() != look.Slide.State.Running)
+        return bar.value()
+    lines, calm = qt.wheelScrollLines(), look.CALM[0]
+    qt.setWheelScrollLines(3)
+    went = [turn(x, -120) for x in (w.rows[s.songs[2]], w.list.bar, w.tape, w)]
+    assert went == [high * i for i in (1, 2, 3, 4)], f"one click of the wheel is one song, wherever the mouse is: {went}"
+    qt.setWheelScrollLines(9)
+    assert turn(w.tape, 120) == high, "or as many as the computer is set to"
+    qt.setWheelScrollLines(3), setattr(look, "CALM", [True])
+    assert turn(w.tape, -120) == 2 * high, "also without any motion"
+    look.CALM = [calm]
+    assert turn(w.tape, -130) % high, "a touchpad isn't a wheel"
+    qt.setWheelScrollLines(lines), bar.setValue(0), wait(600)
+    new = [song(s, i) for i in range(40, 43)]
+    s.songs[:0] = new
+    s.batch += new
+    s.added.emit(new, 0), s.count(), wait(330)
+    b = w.rows[new[0]].button
+    QTest.mouseClick(b, LEFT)
+    assert new[0].state == "waiting", "that click was meant for the song that was here before"
+    wait(300), QTest.mouseClick(b, LEFT)
+    assert new[0].state == "cancelled"
 
 
 def finger():
@@ -308,20 +363,29 @@ def finger():
     pad, bar, top, drags, real = QTest.createTouchDevice(), w.list.verticalScrollBar(), w.windowHandle(), [], look.drag_song
     look.drag_song = lambda *a: drags.append(a)
 
-    def touch(*points):
+    def touch(*points, rest=900):
         for i, p in enumerate(points):
             e = QTest.touchEvent(top, pad)
             (e.move if i else e.press)(0, p, top), e.commit(), wait(16)
         e = QTest.touchEvent(top, pad)
-        e.release(0, points[-1], top), e.commit(), wait(900)
+        e.release(0, points[-1], top), e.commit(), wait(rest)
+
+    def middle(b):
+        return b.mapTo(w, b.rect().center())
     y = w.list.mapTo(w, QPoint()).y()
     touch(*[QPoint(300, y + n) for n in range(150, 20, -10)])
     assert bar.value() > 60 and not drags, (bar.value(), len(drags))
     QScroller.scroller(w.list.viewport()).stop(), bar.setValue(0), wait(50)
     b = button(w, "Play, Night Bus Home")
-    touch(b.mapTo(w, b.rect().center()))
+    touch(middle(b))
     look.drag_song = real
     assert [what for what, _ in fake.OPENED] == ["play"], fake.OPENED
+    spot = middle(w.list.rows[4].button)
+    touch(*[spot - QPoint(0, n) for n in range(0, 130, 10)])
+    assert bar.value() > 60 and len(fake.OPENED) == 1, "a swipe that begins on a button doesn't press it"
+    QScroller.scroller(w.list.viewport()).stop(), bar.setValue(0), wait(50)
+    touch(middle(w.list.rows[2].button), rest=60), touch(middle(w.list.rows[3].button))
+    assert [path for _, path in fake.OPENED[1:]] == [s.songs[2].path, s.songs[3].path], "two quick taps on two songs are two presses"
 
 
 def closing():
@@ -336,8 +400,10 @@ def closing():
         assert has_keyboard(w) in (w.question.stay, w.question.stop), f"{key} went to what's behind the question"
     press(w, K.Key_Escape), wait(200)
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
+    w.change_folder.setFocus(Qt.FocusReason.TabFocusReason), w.close(), press(w, K.Key_Escape)
+    assert w.focusWidget() is w.change_folder and w.change_folder.keys, "the keyboard is back where it was, and it shows"
     w.resize(700, w.height()), wait(500)
-    assert w.height() == w.height_for(6) > look.tall(window.OPEN), "as high as its songs"
+    assert w.height() == w.height_for(6) > window.cassette(), "as high as its songs"
     w.close(), wait(100), w.question.stop.click(), wait(100)
     assert not w.isVisible()
     w, s = opened()
@@ -350,9 +416,9 @@ def closing():
     assert w.question.isHidden(), "nothing to lose any more"
     w.close()
     w, s = opened(settings=settings)
-    assert abs(w.width() - 700) < 4 and w.height() == look.tall(window.OPEN), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
+    assert abs(w.width() - 700) < 4 and w.height() == window.cassette(), f"as wide as it was, but low: the songs aren't here any more. {w.size()}"
     put(s, song(s, 1, "saved")), wait(400)
-    assert w.height() == look.tall(window.OPEN + window.ROW) + window.END, "and it still gets higher by itself"
+    assert w.height() == window.cassette() + look.tall(window.ROW) + window.END, "and it still gets higher by itself"
     w.resize(700, 540), wait(300), w.close()
     assert not w.isVisible(), "nothing to lose, so it doesn't ask"
     w, s = opened(settings=settings)
@@ -377,7 +443,7 @@ def behind():
 def heights():
     """It's as high as its songs need, never higher than the screen has room for, and it leaves a size alone that somebody chose."""
     w, s = opened()
-    low, row = look.tall(window.OPEN), look.tall(window.ROW)
+    low, row = window.cassette(), look.tall(window.ROW)
     assert w.height() == low
     first, = put(s, song(s, 0, "saved"))
     wait(400)
@@ -412,7 +478,7 @@ def full_screen():
     put(s, *[song(s, i, "saved") for i in range(4)]), wait(600)
     assert w.isMaximized() and w.size() == big and [row.y() for row in w.list.rows] == [i * look.tall(window.ROW) for i in range(4)]
     w.showNormal(), wait(800)
-    assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) > look.tall(window.OPEN + 2 * window.ROW), w.size()
+    assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) > window.cassette() + 2 * look.tall(window.ROW), w.size()
 
 
 def at_work():
@@ -496,10 +562,14 @@ def long_evening():
 
 
 def small_and_big():
-    """Every button stays in sight in the smallest window, also with a long message, and with the biggest text."""
-    for bigger in 1.0, 2.25:
+    """Every button stays in sight in the smallest window, also with a long message, and with bigger text."""
+    def text(bigger):
         look.BIGGER = bigger
+        for known in look.wide_of, look.name_lines, look.sentence_lines:
+            known.cache_clear()
         qt.setFont(look.font(13))
+    for bigger in 1.0, 1.25, 1.5, 2.25:
+        text(bigger)
         w, s = opened()
         few(s), board.setText(link(9)), w.look_at_clipboard()
         s.say("YouTube wants a break. Next try at 7:05 PM. Turning off a VPN can help.", bad=True, action="Try now", do=lambda: None)
@@ -509,8 +579,10 @@ def small_and_big():
         over = [(name(a), name(b)) for i, a in enumerate(seen) for b in seen[i + 1:] if in_sight(a).intersects(in_sight(b))]
         w.grab().save(f"small-{bigger}-{qt.platformName()}.png")
         assert not cut and not over, (bigger, cut, over)
-    look.BIGGER = 1.0
-    qt.setFont(look.font(13))
+        w.close(), wait(50)
+        paper, r, last = w.question.paper, w.folder.geometry(), w.question.stop.geometry()
+        assert paper.contains(last) and (paper.bottom() < r.top() or paper.bottom() > r.center().y() + look.broad(9)), f"at {bigger} half of a line looks out under the question: {paper}, {r}, {last}"
+    text(1.0)
 
 
 def day_and_night():

@@ -210,6 +210,11 @@ def linux_wishes():
     return ask("org.gnome.desktop.interface", "enable-animations") == "false", 1.0, ask("org.gnome.desktop.a11y.interface", "high-contrast") == "true"
 
 
+def pulling():
+    """A mouse button is down, maybe on an edge of the window: Qt doesn't know about that one."""
+    return WINDOWS and bool((ctypes.windll.user32.GetAsyncKeyState(1) | ctypes.windll.user32.GetAsyncKeyState(2)) & 0x8000)
+
+
 def speak(widget, text, now=False):
     """Says something to people with a screen reader. Nobody else notices."""
     if text and QAccessible.isActive():

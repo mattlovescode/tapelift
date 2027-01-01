@@ -132,10 +132,11 @@ assert s.songs[0].state == "cancelled" and s.songs[0].fraction < .9
 s.again(s.songs[0])
 s.hear("saved", s.songs[0], (tmp / "x.mp3", False), old)
 assert s.songs[0].state == "waiting", "what an earlier go still says doesn't count"
-s.cancel_all()
+s.heard.clear(), s.cancel_all()
 assert states(s) == ["cancelled"] * 6 and s.log[-1].text == "Canceled 6 songs." and not s.running and s.title() == "Tapelift" and not s.ends
 undo = s.log[-1].do
 undo()
+assert [t for t, _ in s.heard] == ["Canceled 6 songs. Button: Undo.", "Trying 6 songs again."], s.heard
 assert s.totals().busy == 6 and len(s.running) == 2
 go(*range(1, 7))
 until(lambda: s.ends)
@@ -452,7 +453,7 @@ assert s.shown.text == "Both songs are in here." and s.shown.do == s.open_folder
 s.choose(tmp), s.forget_answer()
 assert s.shown.action == "Open folder"
 s.shown.do()
-assert opened == [here], "the folder those songs are in, not the new one"
+assert opened == [s.songs[0].path] and s.songs[0].path.parent == here, "the folder those songs are in, not the new one, with the newest song selected"
 answers[v(3)], answers[v(4)] = "refused", "refused"
 go(3, 4, 5)
 s.paste(link(3))
@@ -697,6 +698,53 @@ assert mine.says == "2 songs didn't finish last time"
 s.paste(f"{link(2)} {link(3)}")
 assert s.offer is None and told[-1] is None
 s.cancel_all(), s.leave()
+
+# "Forget them" can be taken back, also with a link that was copied in the meantime
+s = make(settings)
+s.ready = False
+s.paste(" ".join(map(link, (1, 2, 3)))), s.paste(whole)
+s.leave()
+s = make(settings)
+kept, mine = settings.with_name("unfinished.json"), s.offer
+s.look_at_clipboard(link(9)), s.turn_down()
+assert not kept.exists() and s.shown.text == "Forgot 3 songs and a playlist." and s.shown.action == "Undo" and s.offer.kind == "song"
+s.shown.do()
+assert s.offer is mine and len(mine.left) == 4 and len(json.loads(kept.read_text("utf-8"))) == 4 and s.shown.about != "answer"
+s.turn_down(), s.leave()
+
+# trouble comes before "Added just this song"
+s = make()
+answers[v(1)] = ["break", "break"]
+go(1)
+s.paste("https://www.youtube.com/watch?v=song0000001&list=PLxxxx1")
+assert s.shown.action == "Get the whole playlist"
+until(lambda: s.hold)
+assert s.shown.about == "hold" and s.shown.action == "Try now"
+s.cancel_all()
+
+# what a screen reader hears: once, and what it's about
+s = make()
+answers[v(3)] = "private"
+go(1, 2, 3)
+s.paste(" ".join(map(link, range(1, 7))))
+until(lambda: s.totals().done == 3)
+s.heard.clear(), s.cancel_all()
+assert [t for t, _ in s.heard] == ["Canceled 3 songs. Button: Undo."], s.heard
+s.heard.clear(), s.tell_end()
+assert s.heard == [("2 songs are saved, 1 didn't work. Button: Open folder.", False)], s.heard
+real_look, downloader.look_up = downloader.look_up, lambda *_: 1 / 0
+s = make()
+answers[v(1)], download_it = "private", downloader.download
+downloader.download = lambda *_: (_ for _ in ()).throw(downloader.DownloadError("private"))
+s.paste(link(1))
+until(lambda: s.ends)
+assert s.songs[0].spoken == f"youtu.be/{v(1)}" and s.heard[-1][0].startswith(f"youtu.be/{v(1)}. "), s.heard
+s.heard.clear(), s.tell_end()
+assert s.heard[0][0].startswith(f"youtu.be/{v(1)}, "), s.heard
+downloader.look_up, downloader.download = real_look, download_it
+s = make()
+s.hear("newest", None, "10.2", None)
+assert s.heard == [("Tapelift 10.2 is out. Button: Get it.", False)], s.heard
 
 # one more song after some that didn't work: they can still be tried again, and so they can when one of them is taken out, or all of them and back
 s = make()

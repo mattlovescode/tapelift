@@ -1,6 +1,7 @@
 """Made-up songs and a pretend internet, so a design can be looked at and tried without YouTube. Never ships."""
 import math
 import random
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -155,6 +156,7 @@ system.show = lambda path: OPENED.append(("show", Path(path)))
 system.copy_file = lambda path: OPENED.append(("copy", Path(path)))
 system.browse = lambda link: OPENED.append(("browse", link))
 system.stay_awake = lambda on: None
+engine.STAMP = Path(tempfile.gettempdir()) / "tapelift-check-update"  # the real one says when the downloader was last updated
 engine.Songs.is_lost = lambda self, song: song.lost  # made-up songs have no file. For one that's gone: song.lost = True
 
 

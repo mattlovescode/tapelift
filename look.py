@@ -110,7 +110,8 @@ def load_fonts():
     global BIGGER
     for file in sorted((ASSETS / "fonts").glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(file))
-    BIGGER = system.wishes()[1] if system.WINDOWS else 1.0
+    wide = QApplication.primaryScreen().availableSize().width() - 16
+    BIGGER = max(1.0, min(system.wishes()[1], wide / 470)) if system.WINDOWS else 1.0  # on a narrow screen only as far as everything still fits: 470 is what it needs at 100 %
 
 
 def font(pixels, weight=500, wide=False, digits=False):
@@ -207,7 +208,7 @@ def snap(rect, dpr):
     """Moves the edges inward to whole screen pixels, so a line isn't smeared over two at 125 or 150 percent."""
     x, y = (math.ceil(v * dpr - 0.01) / dpr for v in (rect.left(), rect.top()))
     r, b = (math.floor(v * dpr + 0.01) / dpr for v in (rect.right(), rect.bottom()))
-    return QRectF(x, y, r - x, b - y)
+    return QRectF(x, y, r - x, max(b - y, 1 / dpr))  # a thin line never vanishes between two pixels
 
 
 def card(p, widget, rect, radius, fill=None, line=None, thick=1):
@@ -416,6 +417,14 @@ class Press(QAbstractButton):
         self.keys = e.reason() in KEYS or self.keys and e.reason() in BACK
         super().focusInEvent(e)
         self.update()
+        if self.keys:
+            QTimer.singleShot(700, self, self.tip)
+
+    def tip(self):
+        """When the keyboard rests here, it gets to see what the mouse would: a whole name that was cut off, for example."""
+        about = self if self.toolTip() else getattr(self, "row", self)
+        if self.ring and about.toolTip() and not QApplication.activePopupWidget():
+            QToolTip.showText(about.mapToGlobal(about.rect().bottomLeft()), about.toolTip(), about)
 
     def focusOutEvent(self, e):
         super().focusOutEvent(e)
@@ -503,12 +512,17 @@ class Button(Press):
         if not self.deaf:
             self.does()
 
+    def rest(self, seconds):
+        """Doesn't listen for so long, and is pale."""
+        self.deaf_until = time.monotonic() + seconds
+        QTimer.singleShot(round(seconds * 1060) + 30, self.update)  # these may be 5 % early, and then it would stay pale
+        self.update()
+
     def mean(self, meaning, text, name="", sign=""):
         """What it's about from now on: anything that can be compared, its words, its name for screen readers, and its sign."""
         if meaning != self.meaning:
             if self.meaning and meaning:
-                self.deaf_until = time.monotonic() + 0.5
-                QTimer.singleShot(560, self.update)  # these may be 5 % early, and then it would stay pale
+                self.rest(0.5)
             self.meaning = meaning
         if text != self.text():
             self.setText(text)
@@ -531,7 +545,8 @@ class Button(Press):
         return QSize(math.ceil((wide + sign + (broad(24) if self.kind == "pill" else 32)) / 4) * 4 + 8, tall(36 if self.kind == "pill" else 44) + 8)
 
     def paintEvent(self, _):
-        p, r, over = QPainter(self), QRectF(self.rect()), self.underMouse() or self.isDown()
+        held = QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+        p, r, over = QPainter(self), QRectF(self.rect()), self.isDown() or self.underMouse() and not held  # pressed and moved away: letting go does nothing there, and it looks like it
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         inner = r if self.kind == "words" else r.adjusted(4, 4, -4, -4)
         round_ = {"blue": 8, "line": 8, "words": 6}.get(self.kind, inner.height() / 2)
@@ -549,8 +564,8 @@ class Button(Press):
             if self.kind == "line" or self.meaning in ("cancel", "remove", "more"):
                 color = C["ink" if over or self.kind == "line" else "faded"]
             card(p, self, inner, round_, shade(C["edge"], 0.17) if over else None, None if quiet or self.meaning == "more" else color if over else C["edge"], 1 + over)
-        if self.deaf:
-            p.setOpacity(0.4)
+        if self.deaf or self.isDown():
+            p.setOpacity(0.4 if self.deaf else 0.7)
         text = self.text()
         if self.sign:
             x = inner.center().x() - (wide_of(text, *self.letters()) / 2 + broad(10) if text else broad(8))
