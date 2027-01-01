@@ -36,6 +36,7 @@ ClickFinish=
 WinVersionTooLowError=Tapelift needs Windows 10 from October 2018 or newer. Run Windows Update, then open this file again.
 SetupAppRunningError=Tapelift is open.%n%nClose it, then press OK.
 UninstallAppRunningError=Tapelift is open.%n%nClose it, then press OK.
+ConfirmUninstall=Remove %1?%n%nYour songs stay where they are.
 
 [Files]
 Source: "..\out\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs ignoreversion
