@@ -16,11 +16,12 @@ if sys.argv[1] == "second":  # started by this check itself
     sys.exit(0 if not system.OnlyOne("tapelift-check").first else 5)
 
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+import look
 import system
 from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
 
-app = QApplication(["Tapelift"])
+app = look.make_app()
 
 
 def wait(ms):

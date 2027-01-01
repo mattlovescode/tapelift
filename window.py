@@ -477,8 +477,10 @@ class List(QScrollArea):
         self.roll.stop(), QScroller.scroller(self.viewport()).stop()
         self.body.resize(self.width(), max(self.length(view), self.body.height(), value + self.height()))
         bar.setValue(value)
+        if self.length(view) <= view:  # then the card ends right under the last song, also while it goes in
+            self.bar.hide()
 
-        near = [(i, row) for i, row in enumerate(self.rows) if row in seen or -high < i * high - value < most]
+        near = [(i, row) for i, row in enumerate(self.rows) if row in seen or -high < i * high - value < 2 * most]  # also those that are only seen on the way
         off = [seen[row] - top + value - i * high if row in seen else None for i, row in near]  # how far each one is from its place
         for j in reversed(range(len(near) - 1)):  # a row nobody saw yet comes along with the one under it, or else with the one above
             off[j] = off[j + 1] if off[j] is None else off[j]
