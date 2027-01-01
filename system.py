@@ -249,9 +249,13 @@ class Taskbar:
                 method(self.it, 9, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64)(window, now[1], 100)
             method(self.it, 10, ctypes.c_void_p, ctypes.c_int)(window, now[0])
 
-    @staticmethod
-    def number(n):
-        QGuiApplication.setBadgeNumber(n)
+    shown = 0
+
+    @classmethod
+    def number(cls, n):
+        if n != cls.shown:
+            cls.shown = n
+            QGuiApplication.instance().setBadgeNumber(n)
 
 
 def own_pin(window, name, number, icon, script):

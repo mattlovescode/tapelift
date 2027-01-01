@@ -175,6 +175,8 @@ def make(live=False, speed=1.0):
         pretend(speed)
     s = engine.Songs(settings=None, start=False)
     s.folder = FOLDER
+    if not live:
+        s.ready, s.push = True, lambda: None  # nothing starts by itself
     if live:
         for job in s.prepare, s.look, s.look:
             threading.Thread(target=job, daemon=True).start()

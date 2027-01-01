@@ -383,7 +383,9 @@ class LinkBox(QLineEdit):
         self.setAccessibleName("YouTube link")
 
     def keyPressEvent(self, e):
-        if not e.matches(QKeySequence.StandardKey.Paste):
+        if e.matches(QKeySequence.StandardKey.Undo) and not self.isUndoAvailable():
+            e.ignore()  # the window may have something to undo
+        elif not e.matches(QKeySequence.StandardKey.Paste):
             super().keyPressEvent(e)
         elif not e.isAutoRepeat():
             self.pasted(system.clipboard().text())
