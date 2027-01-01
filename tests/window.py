@@ -17,9 +17,9 @@ import look
 import songs as engine
 import system
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QInputMethodEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QMenu, QScroller, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QMenu, QScroller, QWidget
 
 qt = look.make_app()
 import window
@@ -173,6 +173,44 @@ def links():
     assert w.says.text.startswith("No link copied yet"), w.says.text
     board.setText("https://www.youtube.com/results?search_query=lighthouse"), w.look_at_clipboard()
     assert not w.says.sign, "that isn't true any more"
+    w.paste(link(20)), s.forget_answer(), board.setText(link(20)), press(w, K.Key_Return)
+    assert "already" not in w.says.text, "Ctrl+V and then Enter, out of habit"
+    w.pasted = w.pasted[0], w.pasted[1] - 4
+    press(w, K.Key_Return)
+    assert "already" in w.says.text, "a while later it's a question of its own"
+    board.setText(link(21)), w.look_at_clipboard(), w.go.click(), w.go.click()
+    assert "already" not in w.says.text and s.songs[0].vid == link(21)[-11:], "a double click on the blue button"
+
+
+def typing():
+    """What an input method is still putting together, for Japanese or for an accent, can be read."""
+    w, s = opened()
+
+    def looks():
+        return w.box.grab().toImage()
+    for offered in False, True:
+        board.setText(link(1) * offered), w.look_at_clipboard(), wait(50)
+        QApplication.sendEvent(w.box, QInputMethodEvent("にほ", []))
+        now, w.box.composing = looks(), ""
+        assert now != looks(), "nothing may cover it"
+        end = QInputMethodEvent("", [])
+        end.setCommitString("日本"), QApplication.sendEvent(w.box, end)
+        assert w.box.text() == "日本" and not w.box.composing
+        w.box.setText("")
+
+
+def mac_menu():
+    """The bar at the top of a Mac's screen: what can't be done now is off, also before anybody opened it, or else its keys would be dead."""
+    w, s = opened()
+    bar = w.bar if system.MAC else window.menu_bar(w)
+    can = {a.text(): a for a in bar.findChildren(QAction)}
+    assert not can["Cancel all"].isEnabled() and not can["Clear list"].isEnabled()
+    put(s, song(s, 1), song(s, 2))
+    assert can["Cancel all"].isEnabled() and not can["Clear list"].isEnabled()
+    w.close(), wait(50), can["Cancel all"].trigger()
+    assert w.question.isHidden() and s.busy, "Cmd+. takes the question away, and not the songs"
+    can["Cancel all"].trigger()
+    assert not s.busy and can["Clear list"].isEnabled()
 
 
 def last_time():
@@ -330,8 +368,8 @@ def mouse():
     QTest.mouseClick(b, LEFT), wait(900), QTest.mouseClick(b, LEFT)
     assert fake.OPENED == [("play", s.songs[4].path)], f"a player takes a moment to open, and the song doesn't start twice: {fake.OPENED}"
 
-    def turn(on, by):
-        QTest.wheelEvent(w.windowHandle(), QPointF(on.mapTo(w, on.rect().center())), QPoint(0, by)), wait(50)
+    def turn(on, by, pixels=0):
+        QTest.wheelEvent(w.windowHandle(), QPointF(on.mapTo(w, on.rect().center())), QPoint(0, by), QPoint(0, pixels)), wait(50)
         until(lambda: w.list.roll.state() != look.Slide.State.Running)
         return bar.value()
     lines, calm = qt.wheelScrollLines(), look.CALM[0]
@@ -343,6 +381,7 @@ def mouse():
     qt.setWheelScrollLines(3), setattr(look, "CALM", [True])
     assert turn(w.tape, -120) == 2 * high, "also without any motion"
     look.CALM = [calm]
+    assert turn(w.tape, -120, -60) == 3 * high, "a Mac and X11 say it in pixels too"
     assert turn(w.tape, -130) % high, "a touchpad isn't a wheel"
     qt.setWheelScrollLines(lines), bar.setValue(0), wait(600)
     new = [song(s, i) for i in range(40, 43)]
@@ -400,6 +439,13 @@ def closing():
         assert has_keyboard(w) in (w.question.stay, w.question.stop), f"{key} went to what's behind the question"
     press(w, K.Key_Escape), wait(200)
     assert w.question.isHidden() and s.songs[0].state == "working" and w.isVisible()
+    other = QWidget()
+    other.show(), other.activateWindow(), wait(300)
+    if other.isActiveWindow():
+        w.close(), wait(300)
+        assert w.isActiveWindow() and w.question.isVisible(), "closed from the taskbar or the Dock: the question comes to the front"
+        press(w, K.Key_Escape)
+    other.close(), w.activateWindow(), wait(100)
     w.change_folder.setFocus(Qt.FocusReason.TabFocusReason), w.close(), press(w, K.Key_Escape)
     assert w.focusWidget() is w.change_folder and w.change_folder.keys, "the keyboard is back where it was, and it shows"
     wide = min(700, w.screen().availableGeometry().width() - 16)
@@ -461,6 +507,9 @@ def heights():
     tall = w.height()
     assert low + 3 * row < tall <= w.screen().availableGeometry().height() and w.frameGeometry().bottom() <= w.screen().availableGeometry().bottom()
     assert (tall - low - window.END) % row == 0, "only whole songs"
+    blind, system.blind, screen = system.blind, lambda: True, w.screen().availableGeometry()
+    assert w.height_for(60) <= (screen.height() + low - 80) // 2 + 1, "where a window can't know its place, it was opened in the middle, and what's under it isn't the whole screen"
+    system.blind = blind
     s.clear(), wait(400)
     assert w.height() == low
     w.resize(w.width(), 470), wait(300)
@@ -489,7 +538,7 @@ def at_work():
     put(s, *[song(s, i, *(("saved",) if i < 30 else ("working", "downloading", .5) if i < 32 else ("waiting",)), playlist=p) for i in range(60)]), wait(500)
     for high in w.height(), 430, 366:
         w.resize(w.width(), high), wait(300)
-        w.list.follow = True
+        w.list.follow = w.list.changed = True
         w.list.keep_up(), wait(500)
         seen = [row.song.state for row in w.list.rows if in_sight(row).height() == row.height()]
         assert seen.count("working") == 2 and (len(seen) == 2 or seen[0] == "saved"), (high, seen)
@@ -714,7 +763,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, at_work, failed_in_sight, long_evening, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, typing, mac_menu, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, at_work, failed_in_sight, long_evening, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:

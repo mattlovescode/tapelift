@@ -254,6 +254,31 @@ s.shown.do()
 until(lambda: s.ends)
 assert states(s) == ["saved"] * 3 and not s.hold and not s.pause.isActive()
 
+# the laptop slept during a break: it's over as soon as the clock says so
+s = make()
+answers[v(1)] = ["break"]
+go(1), s.paste(link(1))
+until(lambda: s.hold)
+s.look_at_clock()
+assert s.hold and s.pause.isActive()
+s.hold = s.hold._replace(until=time.time() - 7200)
+s.look_at_clock()
+until(lambda: s.ends)
+assert states(s) == ["saved"]
+
+# without internet the computer stays awake for an hour, and then it may sleep
+s, nights, net["up"], system.stay_awake = make(), [], False, lambda on: nights.append(on)
+answers[v(1)] = ["offline"]
+go(1), s.paste(link(1))
+until(lambda: s.hold)
+s.count()
+assert nights[-1] is True
+s.hold = s.hold._replace(until=time.time() - 3601)
+s.count()
+assert nights[-1] is False
+net["up"], system.stay_awake = True, lambda on: None
+s.cancel_all()
+
 # a new link during a break is tried at once, and cancelling everything ends the break
 s = make()
 answers[v(1)] = ["break", "break"]
@@ -336,9 +361,18 @@ settings.write_text(json.dumps({"folder": str(tmp / "gone")}), "utf-8")
 s = make(settings)
 until(lambda: s.log and s.log[-1].bad)
 assert s.folder == tmp and s.log[-1].text.startswith("Can't find ") and "gone. Songs go to your Music folder" in s.log[-1].text
+s.look_at_clipboard(link(5))
+assert s.offer and "Can't find" in s.shown.text, "a link that was copied before doesn't hide that"
+(settings.parent / "unfinished.json").write_text(json.dumps([[v(1), str(tmp / "gone"), "A", "B", 60]]), "utf-8")
+s = make(settings)
+until(lambda: s.folder == tmp)
+s.take()
+assert s.songs[0].folder == tmp, "songs from last time go where it says that songs go"
+s.cancel_all(), s.leave()
 settings.write_text("broken", "utf-8")
 assert make(settings).folder == tmp
 wait(50)
+assert [engine.folder_name(f) for f in (tmp, tmp / "x", tmp / "stick" / tmp.name)] == [tmp.name, "x", str(Path("stick", tmp.name))], "another folder with the name of the usual one says where it is"
 s = make()
 x = s.add([engine.Song(v(1), tmp / "a file.txt" / "no")])[0][0]
 (tmp / "a file.txt").write_text("x")
@@ -378,6 +412,20 @@ assert s.shown.text == "", "it only shows while nothing is going on"
 go(77)
 until(lambda: s.ends)
 assert s.shown.text.startswith("Saved to")
+s.show_line()
+assert s.shown.text.startswith("Saved to")
+s.seen(), s.show_line()
+assert s.shown.text.startswith("Saved to"), "first they read how it ended"
+s.looked -= 9
+s.show_line()
+assert s.shown.about == "new", "and then there's room for it: whoever comes with a copied link would never know"
+answers[v(78)] = "refused"
+go(78, 79), s.paste(link(78) + " " + link(79))
+until(lambda: len(s.ends) == 2)
+s.seen(), setattr(s, "looked", s.looked - 9), s.show_line()
+assert s.shown.action == "Try it again", "but not where there's still something to do"
+answers.clear()
+assert [engine.version_in(a) for a in ("https://github.com/mattlovescode/tapelift/releases/tag/v1.10", "http://filter/blocked?category=12&address=192.168.4.20", "http://filter/v2/blocked.html?id=77")] == ["1.10", None, None]
 s.leave()
 assert make(settings).line().text == "Tapelift 10.2 is out."
 

@@ -56,7 +56,7 @@ def clock(moment):
 class Note:
     """One line for the person: the text, if it's bad news, and maybe one thing they can do about it.
 
-    about: "answer" (to what they just did), "link" (why what they pasted is no good), "inside" (the song is from a playlist), "hold", "update", "reading", "count", "end" or "new" (a new Tapelift), for a window that shows some of these elsewhere.
+    about: "answer" (to what they just did), "link" (why what they pasted is no good), "inside" (the song is from a playlist), "folder" (it isn't there), "hold", "update", "reading", "count", "end" or "new" (a new Tapelift), for a window that shows some of these elsewhere.
     """
 
     def __init__(self, text="", bad=False, action="", do=None, about="answer"):
@@ -189,13 +189,15 @@ class Songs(QObject):
         self.going = False  # a batch is on its way
         self.trouble = None  # a Note about a playlist that couldn't be read: it has no row that could say so
         self.unseen = False  # something finished and the person hasn't looked at the window since
+        self.looked = 0.0  # when they did
+        self.told = False  # that there's a new Tapelift, to a screen reader
         self.numbers, self.names = itertools.count(1), queue.PriorityQueue()
         self._heard.connect(self.hear, Qt.ConnectionType.QueuedConnection)
         system.no_player = lambda: self._heard.emit("no player", None, None, None)
-        self.folder_look = None  # a thread that looks if the folder is there
+        self.folder_look = self.away = None  # a thread that looks if the folder is there, and that folder if it isn't
         self.folder, self.newest = self.saved_folder(), self.kept().get("newest", "")
         self.fade = QTimer(self, singleShot=True, timeout=self.fade_answer)
-        self.pause = QTimer(self, singleShot=True, timeout=self.try_now)
+        self.pause = QTimer(self, interval=10000, timeout=self.look_at_clock)
         self.watch = QTimer(self, interval=2000, timeout=self.look_for_slow)
         self.save = QTimer(self, singleShot=True, interval=1000, timeout=self.keep_unfinished)
         self.offer_unfinished()
@@ -279,7 +281,7 @@ class Songs(QObject):
         if offer or self.offer:
             self.offer = offer
             self.offered.emit(offer)
-            if offer and self.answer and (self.answer.about == "link" or not self.answer.action):  # that was about something else
+            if offer and self.answer and self.answer.about != "folder" and (self.answer.about == "link" or not self.answer.action):  # that was about something else
                 self.forget_answer()
             if offer and not offer.looking:  # a song or a playlist gets its name first
                 self.tell_offer()
@@ -293,8 +295,11 @@ class Songs(QObject):
         offer = self.offer
         if offer and offer.kind == "left":
             self.propose(None)
-            songs, lists = [x for x in offer.left if len(x) > 2], [x for x in offer.left if len(x) == 2]
-            self.add([Song(*song) for song in songs], turn=1)
+            songs, lists = [Song(*x) for x in offer.left if len(x) > 2], [x for x in offer.left if len(x) == 2]
+            for song in songs:
+                if song.folder == self.away:  # they go where the window says that songs go for now
+                    song.folder = self.folder
+            self.add(songs, turn=1)
             for code, _ in lists:
                 self.read(code)
             if songs:
@@ -579,7 +584,8 @@ class Songs(QObject):
         if not self.shown or note is self.answer is not self.shown or (note.text, note.action, note.bad) != (self.shown.text, self.shown.action, self.shown.bad):
             self.shown = note
             self.said.emit(note)
-            if note.about == "update":  # nothing else happens for a while
+            if note.about == "update" or note.about == "new" and not self.told:  # nothing else happens for a while
+                self.told = self.told or note.about == "new"
                 self.spoken.emit(note.spoken, False)
 
     def line(self):
@@ -597,7 +603,8 @@ class Songs(QObject):
             return self.trouble
         if now.busy and now.size > 1:
             return Note(f"{now.done:,} of {now.size:,} done" + (f", {now.failed:,} didn't work" if now.failed else ""), about="count")
-        return self.result or not now.busy and self.new_version() or Note(about="count")
+        read = not self.result or self.result.action in ("", "Open folder") and not self.unseen and time.monotonic() - self.looked > 8  # how it ended
+        return read and not now.busy and self.new_version() or self.result or Note(about="count")
 
     def new_version(self):
         if parts(self.newest) > parts(VERSION):
@@ -647,7 +654,8 @@ class Songs(QObject):
         if lost := [s for s in self.songs if s.lost]:  # the stick they're on can be back in. In a thread, because a disk can take its time
             threading.Thread(target=lambda: [self._heard.emit("back", s, None, None) for s in lost if os.path.exists(s.path)], daemon=True).start()
         if self.unseen:
-            self.unseen = False
+            self.unseen, self.looked = False, time.monotonic()
+            QTimer.singleShot(9000, self, self.show_line)  # then there's room for a new version
             self.counted.emit()
 
     def tell_end(self):
@@ -782,7 +790,7 @@ class Songs(QObject):
         if bool(self.running) != self.watch.isActive():
             self.watch.start() if self.running else self.watch.stop()
         self.save.start()
-        system.stay_awake(busy)
+        system.stay_awake(busy and not (self.hold and self.hold.kind == "offline" and time.time() > self.hold.until + 3600))  # an hour without internet: then the computer may sleep
         if self.going and not busy:
             self.going, now = False, self.totals(self.batch)
             self.result = self.result_of(now)
@@ -795,6 +803,11 @@ class Songs(QObject):
                 self.finished.emit(now)
         self.show_line()
         self.counted.emit()
+
+    def look_at_clock(self):
+        """Is the break over? Not one long timer: those stand still while a laptop sleeps, and then the time it says is long gone."""
+        if not self.hold or time.time() >= self.hold.until:
+            self.try_now()
 
     def try_now(self):
         """Ends a break early. If it's still too soon, YouTube will say so."""
@@ -816,9 +829,10 @@ class Songs(QObject):
         if self.answer and (not self.answer.action or self.answer.about == "inside"):  # this matters more. The whole playlist is in the song's own menu too
             self.answer = None
         if kind == "break":
-            self.pause.start(seconds * 1000)
+            self.pause.start()
         else:
             threading.Thread(target=self.wait_for_internet, args=(self.hold,), daemon=True).start()
+            QTimer.singleShot(3_660_000, self, self.count)
         self.waiting_changed()
 
     def waiting_changed(self):
@@ -847,11 +861,11 @@ class Songs(QObject):
             return self.count()
         if kind == "no folder":
             if self.folder == thing:
-                self.folder = downloader.MUSIC
+                self.folder, self.away = downloader.MUSIC, thing
                 for song in self.songs:
                     if song.state == "waiting" and song.folder == thing:
                         song.folder = self.folder
-                self.say(f"Can't find {where(thing)}. Songs go to your Music folder for now.", bad=True)
+                self.say(f"Can't find {where(thing)}. Songs go to your Music folder for now.", bad=True, about="folder")
                 self.counted.emit()
             return
         if kind == "no player":
@@ -877,10 +891,7 @@ class Songs(QObject):
         if kind == "newest":
             self.newest = value
             self.keep(newest=value)
-            self.show_line()
-            if self.shown.about == "new":
-                self.spoken.emit(self.shown.spoken, False)
-            return
+            return self.show_line()
         if kind in ("playlist", "no playlist"):
             return self.hear_playlist(kind, thing, value, cancel)
         song = thing
@@ -1029,8 +1040,9 @@ class Songs(QObject):
             soon.cancel()
             self._heard.emit("ready", None, None, None)
             try:
-                with downloader.ask(NEWEST, "HEAD") as answer:  # it leads to .../tag/v1.2
-                    self._heard.emit("newest", None, answer.url.rpartition("/v")[2], None)
+                with downloader.ask(NEWEST, "HEAD") as answer:  # it leads to .../releases/tag/v1.2
+                    if new := version_in(answer.url):
+                        self._heard.emit("newest", None, new, None)
             except Exception:  # tomorrow is another day
                 pass
         else:
@@ -1100,14 +1112,23 @@ class Songs(QObject):
                 return self._heard.emit("online", hold, None, None)
 
 
+def version_in(address):
+    """1.2, if this is the page of a release. A school or a company can send a page of its own, with any number in its address."""
+    found = re.search(r"/releases/tag/v(\d[\d.]*)$", address)
+    return found and found[1]
+
+
 def parts(version):
     """1.10 comes after 1.9."""
     return [int(n) for n in re.findall(r"\d+", str(version))]
 
 
 def folder_name(folder):
-    """Music, or E:\\ for a whole drive."""
-    return Path(folder).name or str(folder)
+    """Music, or E:\\ for a whole drive. Another folder that's called Music too says where it is: E:\\Music."""
+    folder = Path(folder)
+    if folder != downloader.MUSIC and folder.name.lower() == downloader.MUSIC.name.lower():
+        return str(Path(*folder.parts[-2:]))
+    return folder.name or str(folder)
 
 
 def where(folder):

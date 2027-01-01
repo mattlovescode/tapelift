@@ -2,6 +2,7 @@
 import ctypes
 import getpass
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -205,9 +206,20 @@ def mac_bar(window, ground):
 
 
 def linux_wishes():
-    def ask(schema, key):
-        return subprocess.run(["gsettings", "get", schema, key], capture_output=True, text=True, timeout=2).stdout.strip()
-    return ask("org.gnome.desktop.interface", "enable-animations") == "false", 1.0, ask("org.gnome.desktop.a11y.interface", "high-contrast") == "true"
+    asked = [subprocess.Popen(["gsettings", "get", f"org.gnome.desktop.{what}", key], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+             for what, key in (("interface", "enable-animations"), ("interface", "text-scaling-factor"), ("a11y.interface", "high-contrast"))]
+    try:
+        moves, bigger, contrast = (one.communicate(timeout=2)[0].strip() for one in asked)
+    finally:
+        for one in asked:
+            one.kill()
+    here = QGuiApplication.platformName() == "wayland" and re.fullmatch(r"\d+(\.\d+)?", bigger)  # with X11 Qt makes everything bigger by itself
+    return moves == "false", min(max(float(bigger), 1.0), 2.25) if here else 1.0, contrast == "true"
+
+
+def blind():
+    """With Wayland a window never learns where it is. When it grows out of the screen, GNOME pushes it back by itself, but others don't."""
+    return QGuiApplication.platformName() == "wayland" and "GNOME" not in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
 
 
 def pulling():
@@ -224,7 +236,16 @@ def speak(widget, text, now=False):
 
 
 # ---------- while songs are downloading ----------
-awake = None  # on a Mac or Linux the program that does it, or True if there's none
+awake = None  # on Linux the program that does it, or True if there's none. On a Mac the thing that has to be handed back
+
+
+def mac_work(on):
+    """The Mac stays awake, and it doesn't put Tapelift itself to sleep either when other windows cover it ("App Nap"). caffeinate would only do the first."""
+    info = mac(b"NSProcessInfo", b"processInfo")
+    if on:
+        why = mac(b"NSString", b"stringWithUTF8String:", ctypes.c_void_p, ctypes.c_char_p, b"Songs are downloading")
+        return mac(mac(info, b"beginActivityWithOptions:reason:", ctypes.c_void_p, ctypes.c_uint64, 0xFFFFFF, ctypes.c_void_p, why), b"retain")  # NSActivityUserInitiated
+    mac(info, b"endActivity:", None, ctypes.c_void_p, awake), mac(awake, b"release", None)
 
 
 def stay_awake(on):
@@ -235,13 +256,14 @@ def stay_awake(on):
     if WINDOWS:
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
         awake = on
+    elif MAC:
+        awake = mac_work(on)
     elif on:
         lock = ["systemd-inhibit", "--what=idle:sleep", "--who=Tapelift", "--why=Songs are downloading"]
         if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() and shutil.which("gnome-session-inhibit"):  # GNOME doesn't look at systemd's locks
             lock = ["gnome-session-inhibit", "--app-id", "tapelift", "--reason", "Songs are downloading", "--inhibit", "suspend"]
         try:
-            awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())] if MAC else [*lock, "tail", "-f", f"--pid={os.getpid()}", "/dev/null"],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            awake = subprocess.Popen([*lock, "tail", "-f", f"--pid={os.getpid()}", "/dev/null"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:  # a Linux without systemd
             awake = True
     else:

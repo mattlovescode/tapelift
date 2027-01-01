@@ -103,14 +103,14 @@ def title_bar(window, ground, words):
 
 
 # ---------- letters ----------
-BIGGER = 1.0  # Windows can ask for bigger text. font() already takes care of it: so no heights that can't grow
+BIGGER = 1.0  # Windows and GNOME can ask for bigger text. font() already takes care of it: so no heights that can't grow
 
 
-def load_fonts():
+def load_fonts(bigger):
     global BIGGER
     for file in sorted((ASSETS / "fonts").glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(file))
-    BIGGER = max(1.0, min(system.wishes()[1], biggest())) if system.WINDOWS else 1.0
+    BIGGER = max(1.0, min(bigger, biggest()))
 
 
 def biggest():
@@ -675,8 +675,8 @@ def make_app():
                 ctypes.CDLL(str(file))  # Qt finds these by itself, but not what they need from each other
             except OSError:
                 pass
-        if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
-            os.environ.setdefault("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")  # KDE's own folder window. GNOME gets its own by itself
+        if re.search("KDE|COSMIC", os.environ.get("XDG_CURRENT_DESKTOP", ""), re.I):
+            os.environ["QT_QPA_PLATFORMTHEME"] = "xdgdesktopportal"  # their own folder window, and COSMIC's dark colors. GNOME gets its own by itself. They may name one here that's not in our Qt
     QApplication.setDesktopFileName("tapelift")  # Wayland finds the name and the icon in tapelift.desktop with this
     app = QApplication(["Tapelift"])  # not sys.argv: a Mac names its menu after the first word, "Quit app.pyw"
     app.setApplicationName("Tapelift")
@@ -690,7 +690,8 @@ def dress(app):
     """Everything about the look. Pictures and tests call this too."""
     app.setStyle("Fusion")  # the same boxes and menus everywhere, and no trouble with new Mac styles
     app.styleHints().setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)  # Tab skips buttons on a Mac otherwise
-    load_fonts()
+    CALM[0], bigger, MORE[0] = system.wishes()
+    load_fonts(bigger)
     app.setFont(font(13))
 
     ear = Ear(app)
@@ -707,7 +708,7 @@ def dress(app):
             threading.Thread(target=listen, daemon=True).start() if sys.platform.startswith("linux") else listen()  # it takes a moment there
 
     app.applicationStateChanged.connect(ask)
-    ask()
+    sys.setswitchinterval(0.0005)  # while yt-dlp thinks, the window gets its turn ten times as often: everything glides then
     gc.collect(), gc.freeze(), gc.disable()  # Python may only clean up in the window's thread: a download thread could take a piece of the window along (PYSIDE-3536)
     timer = QTimer(app, interval=10000, timeout=gc.collect)
     timer.start()
