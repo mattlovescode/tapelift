@@ -239,6 +239,12 @@ def keyboard():
     menu.close(), wait(50)
     w.focus(e)
     assert has_keyboard(w).accessibleDescription() == s.says(e), "why it didn't work"
+    put(s, *[song(s, i, "saved") for i in range(6, 40)]), wait(400)
+    bar, far = w.list.verticalScrollBar(), 20 * look.tall(window.ROW)
+    bar.setValue(far), w.list.touched(), w.all.setFocus(), press(w, K.Key_Tab), wait(200)
+    assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "in a list that has scrolled, Tab goes to what can be seen"
+    press(w, K.Key_Tab, times=2), press(w, K.Key_Down), wait(200)
+    assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "and so does Down"
 
 
 def every_button():
@@ -396,6 +402,19 @@ def full_screen():
     assert w.width() == look.tall(window.WIDE) and w.height() == w.height_for(4) > look.tall(window.OPEN + 2 * window.ROW), w.size()
 
 
+def at_work():
+    """A long list goes along with the work: both songs are in sight, and the one above them too if there's room."""
+    w, s = opened()
+    p = fake.make_list(s)
+    put(s, *[song(s, i, *(("saved",) if i < 30 else ("working", "downloading", .5) if i < 32 else ("waiting",)), playlist=p) for i in range(60)]), wait(500)
+    for high in w.height(), 430, 366:
+        w.resize(w.width(), high), wait(300)
+        w.list.follow = True
+        w.list.keep_up(), wait(500)
+        seen = [row.song.state for row in w.list.rows if in_sight(row).height() == row.height()]
+        assert seen.count("working") == 2 and (len(seen) == 2 or seen[0] == "saved"), (high, seen)
+
+
 def failed_in_sight():
     """After a long list, the first song that didn't work is where you look."""
     w, s = opened()
@@ -539,6 +558,7 @@ def anything(seconds=12):
             "the rows are the songs": [row.song for row in rows] == s.songs and set(w.rows) == set(s.songs),
             "nothing is left of the others": len(list_.body.findChildren(Row)) == len(rows),
             "each row is in its place": all(row.y() == i * high and row.width() == list_.width() for i, row in enumerate(rows)),
+            "a screen reader reads them in this order": list_.body.children() == rows,
             "it's as high as it should be": not w.is_ours() or list_.late or w.height() == w.height_for(len(rows)),
             "the songs are right under the cassette": list_.geometry() == QRect(w.left, w.top + w.face, w.column, w.height() - w.top - w.face),
             "and they scroll as far": bar.maximum() == max(0, list_.length(list_.height()) - list_.height()),
@@ -551,7 +571,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, at_work, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:

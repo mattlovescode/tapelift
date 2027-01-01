@@ -513,6 +513,9 @@ class List(QScrollArea):
         self.moves, self.gone = {}, []
         for i, row in enumerate(self.rows):
             row.move(0, i * tall(ROW))
+        if self.body.children() != self.rows:  # a screen reader reads them in this order
+            for row in self.rows:
+                row.raise_()
         self.window_.shrink()
         self.fit()
 
@@ -565,9 +568,9 @@ class List(QScrollArea):
         return next((i * tall(ROW) for i, row in enumerate(self.rows) if row.song.state == state), None)
 
     def at_work(self, view):
-        """Where to scroll to see what's being made: with one more above it, if there's room."""
-        y = self.first("working")
-        return y if y is None or view < 2 * tall(ROW) else max(0, y - tall(ROW))
+        """Where to scroll to see what's being made: with one more above it, if there's room for that too."""
+        at = [i for i, row in enumerate(self.rows) if row.song.state == "working"]
+        return max(0, at[0] - (view // tall(ROW) > at[-1] - at[0] + 1)) * tall(ROW) if at else None
 
     def keep_up(self):
         """A long list goes along with the work, until the person scrolls or points at it."""
@@ -1038,6 +1041,14 @@ class Window(look.DropIn, QWidget):
             self.songs.say("")
 
     # ---------- the keyboard ----------
+    def way_in(self):
+        """Where the keyboard comes into the songs: the one that had it last if that's in sight, or else the first one that is."""
+        rows, top, high = self.list.rows, self.list.verticalScrollBar().value(), tall(ROW)
+        if rows:
+            at = min(-(-top // high), len(rows) - 1)
+            seen, last = rows[at:max(at + 1, (top + self.list.height()) // high)], self.rows.get(self.last)
+            return last if last in seen else seen[0]
+
     def focus(self, song):
         self.rows[song].button.setFocus(BY_KEY)
         self.list.reveal(self.rows[song])
@@ -1067,7 +1078,7 @@ class Window(look.DropIn, QWidget):
     def keyPressEvent(self, e):
         offer = self.box.offer
         if e.key() == Qt.Key.Key_Down and self.list.rows:  # from the line into the songs
-            self.focus(self.list.rows[0].song)
+            self.focus(self.way_in().song)
         elif e.key() == Qt.Key.Key_Escape and self.wrong:
             self.wrong = False
             self.box.setText(""), self.songs.say("")
@@ -1079,8 +1090,9 @@ class Window(look.DropIn, QWidget):
             super().keyPressEvent(e)
 
     def focusNextPrevChild(self, on):
-        """Tab goes from top to bottom, as it looks. All the songs are one stop, and the dots behind it: the song that had the keyboard last."""
-        now, row = self.focusWidget(), self.rows.get(self.last) or next(iter(self.list.rows), None)
+        """Tab goes from top to bottom, as it looks. All the songs are one stop, and the dots behind it."""
+        now = self.focusWidget()
+        row = self.rows.get(getattr(now, "song", None)) or self.way_in()
         stops = [x for x in (self.box, self.go, self.action, self.no, self.open, self.change_folder, self.all, *((row.button, row.more) if row else ())) if x.isVisible()]
         at = stops.index(now) if now in stops else -1
         stop = stops[(at + (1 if on else -1)) % len(stops)]
