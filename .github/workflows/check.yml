@@ -44,7 +44,7 @@ jobs:
           base="$HOME/.local/share/tapelift"
           desktop-file-validate "$HOME/.local/share/applications/tapelift.desktop"
           echo "--- X11"
-          QT_QPA_PLATFORM=xcb xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
+          QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x1024x24" "$base/venv/bin/python" tests/check.py "$base/app"
           echo "--- Wayland"
           export XDG_RUNTIME_DIR=$(mktemp -d)
           weston --backend=headless-backend.so --socket=way --idle-time=0 >weston.log 2>&1 &
@@ -74,4 +74,4 @@ jobs:
           WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"
           echo "--- X11, with the libraries the installer asks for"
           dnf install -y -q xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 >/dev/null
-          QT_QPA_PLATFORM=xcb xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
+          QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x1024x24" "$base/venv/bin/python" tests/check.py "$base/app"
