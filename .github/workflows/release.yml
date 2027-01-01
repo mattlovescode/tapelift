@@ -36,7 +36,7 @@ jobs:
           & $iscc /Q "/DVersion=$env:VERSION" setup\windows.iss
           if ($LASTEXITCODE) { exit 1 }
           '{0:N0} MB' -f ((Get-Item Tapelift-Setup.exe).Length / 1MB)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: {name: Tapelift-Setup, path: Tapelift-Setup.exe, compression-level: 0}
 
   try:
@@ -50,11 +50,11 @@ jobs:
     env: {PYTHONUTF8: 1}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: {name: Tapelift-Setup}
       - name: Install, check, open, update, remove
         shell: powershell
         run: .\setup\try.ps1 -FromOld:$${{ matrix.os == 'windows-2022' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && matrix.os == 'windows-2025'
         with: {name: pictures, path: "*.png"}

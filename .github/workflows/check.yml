@@ -50,7 +50,7 @@ jobs:
           weston --backend=headless-backend.so --width=1280 --height=1024 --socket=way --idle-time=0 >weston.log 2>&1 &
           sleep 2
           WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: {name: "pictures-${{ matrix.os }}", path: "*.png"}
 
