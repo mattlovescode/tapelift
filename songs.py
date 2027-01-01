@@ -103,7 +103,7 @@ class Playlist:
     def __init__(self, code):
         self.code, self.name, self.cover, self.songs, self.reading = code, "", None, [], True
         self.waits = self.bare = self.more = False  # waits for the internet, or while YouTube wants a break. bare: there's no picture to be had. more: it has more songs than Tapelift takes
-        self.breaks = 0
+        self.breaks, self.asked = 0, time.monotonic()  # and when it was pasted
 
 
 class Song:

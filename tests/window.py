@@ -610,6 +610,19 @@ def long_evening():
     assert w.no.isVisible() and w.action.geometry() == spot and w.no.geometry().right() < spot.left() and w.says.sign == "bad", "a button that was there stays, and stays where it is, when a link is offered"
     w.close()
 
+    w, s = opened()
+    put(s, *[song(s, i, "saved") for i in range(40)]), wait(400)
+    bar = w.list.verticalScrollBar()
+    for since in False, True:
+        bar.setValue(20 * row), w.list.touched(), wait(20)
+        p = fake.make_list(s, name="Pasted")
+        since and w.list.touched()
+        new = [song(s, 200 + 30 * since + i, playlist=p) for i in range(30)]
+        s.songs[:0] = new
+        s.batch += new
+        s.added.emit(new, 0), s.count(), wait(500)
+        assert bar.value() == (50 * row if since else 0), "a playlist comes into sight, unless they went somewhere else in the list since they pasted it"
+
 
 def small_and_big():
     """Every button stays in sight in the smallest window, also with a long message, and with bigger text."""

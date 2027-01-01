@@ -520,7 +520,7 @@ class List(QScrollArea):
             if at and self.rows[at - 1] in seen:  # and comes out from under the one above
                 seen.update(dict.fromkeys(new, seen[self.rows[at - 1]]))
             return self.arrange(seen, len(new), lambda view: self.sight(at, view))
-        if late and (held or y and (self.underMouse() or not self.follow)):  # they're somewhere in the list by now: it stays there
+        if late and (held or y and (self.underMouse() or self.hands_off > late.asked)):  # they went somewhere else in the list since they pasted it: it stays there
             return self.arrange(seen, len(new), lambda _: y + more)
         long = more > self.window_.view(len(self.rows))
         self.follow = self.follow or long
@@ -551,7 +551,8 @@ class List(QScrollArea):
         if self.length(view) <= view:  # then the card ends right under the last song, also while it goes in
             self.bar.hide()
 
-        near = [(i, row) for i, row in enumerate(self.rows) if row in seen or -high < i * high - value < most]
+        lead = max(0, min((y - top for y in seen.values()), default=0))  # the cassette just folded: what was right under it lies lower now, and there have to be songs above it
+        near = [(i, row) for i, row in enumerate(self.rows) if row in seen or -high < i * high - value < most + lead]
         off = [seen[row] - top + value - i * high if row in seen else None for i, row in near]  # how far each one is from its place
         for j in reversed(range(len(near) - 1)):  # a row nobody saw yet comes along with the one under it, or else with the one above
             off[j] = off[j + 1] if off[j] is None else off[j]
