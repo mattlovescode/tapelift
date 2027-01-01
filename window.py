@@ -697,7 +697,7 @@ class List(QScrollArea):
     def reveal(self, row):
         """Brings it into sight. Whole songs stay whole."""
         y = self.sight(self.rows.index(row), self.height())
-        if y != self.verticalScrollBar().value():
+        if y != self.aim:  # not where it is now: it may just be on its way to somewhere else
             self.scroll_to(y, 120)
         self.touched()
 

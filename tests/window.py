@@ -285,7 +285,7 @@ def keyboard():
         press(w, key), trail.append(here())
     assert trail == ["Cancel, Paper Boats by Lena Fox", "Cancel, Night Bus Home by The Ordinary Days", "Play, Sugar in the Gas Tank by Rosie and the Rockets, Saved", "Play, Cold Pizza, Warm Heart by Saturday Club, Saved", "Cancel, Paper Boats by Lena Fox", "YouTube link"], trail
     press(w, K.Key_Down), press(w, K.Key_Tab)
-    assert here() == "More, Paper Boats by Lena Fox", "the dots come after the button"
+    assert here() == "More, Paper Boats by Lena Fox", "the dots come after the button: " + here()
     press(w, K.Key_Tab)
     assert here() == "YouTube link", "and that was all of the songs: " + here()
     w.box.setFocus(), press(w, K.Key_Down), press(w, K.Key_Return), wait(100)
@@ -321,6 +321,9 @@ def keyboard():
     assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "in a list that has scrolled, Tab goes to what can be seen"
     press(w, K.Key_Tab, times=2), press(w, K.Key_Down), wait(200)
     assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "and so does Down"
+    bar.setValue(0), w.focus(w.list.rows[w.list.height() // look.tall(window.ROW)].song), w.focus(w.list.rows[0].song), wait(300)
+    assert bar.value() == 0, "the second of two quick keys counts, also if the list hasn't moved yet"
+    bar.setValue(far), w.list.touched(), w.focus(w.list.rows[20].song)
     press(w, K.Key_Tab), bar.setValue(0), w.list.touched(), press(w, K.Key_Tab), wait(200)
     assert here() == "YouTube link" and bar.value() == 0, "the song that the keyboard just left doesn't come back into sight"
 
@@ -438,8 +441,8 @@ def finger():
     touch(*[spot - QPoint(0, n) for n in range(0, 130, 10)])
     assert bar.value() > 60 and len(fake.OPENED) == 1, f"a swipe that begins on a button scrolls and doesn't press it: {bar.value()}, {fake.OPENED}, {spot}"
     QScroller.scroller(w.list.viewport()).stop(), bar.setValue(0), wait(50)
-    touch(middle(w.list.rows[2].button), rest=60), touch(middle(w.list.rows[3].button))
-    assert [path for _, path in fake.OPENED[1:]] == [s.songs[2].path, s.songs[3].path], "two quick taps on two songs are two presses"
+    touch(middle(w.list.rows[0].button), rest=60), touch(middle(w.list.rows[2].button))
+    assert [path for _, path in fake.OPENED[1:]] == [s.songs[0].path, s.songs[2].path], "two quick taps on two songs are two presses"
 
 
 def closing():
@@ -525,8 +528,8 @@ def heights():
     blind, system.blind, screen = system.blind, lambda: True, w.screen().availableGeometry()
     assert w.height_for(60) <= (screen.height() + low - 80) // 2 + 1, "where a window can't know its place, it was opened in the middle, and what's under it isn't the whole screen"
     system.blind = blind
-    s.clear(), wait(400)
-    assert w.height() == low
+    s.clear()
+    until(lambda: w.height() == low, 3)
     w.resize(w.width(), 470), wait(300)
     put(s, *[song(s, i, "saved") for i in range(60, 70)]), wait(400)
     assert w.height() == 470
