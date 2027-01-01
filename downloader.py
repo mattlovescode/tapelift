@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -18,13 +19,15 @@ import deno
 import imageio_ffmpeg
 
 VIDEO_ID = re.compile(
-    r"(?:youtu\.be/|(?:youtube|youtube-nocookie)\.com/"
-    r"(?:watch\?(?:[^\s#]*&)?v=|shorts/|live/|embed/))([\w-]{11})(?![\w-])"
+    r"(?:youtu\.be/|youtube(?:kids|-nocookie)?\.com/"
+    r"(?:watch/?\?(?:[^\s#]*?&)??v=|(?:watch|shorts|live|embed|v|e)/))(?!videoseries|live_stream)([\w-]{11})(?:(?![\w-])|(?=https?://))", re.I | re.A
 )
-PLAYLIST_ID = re.compile(r"(?:youtube|youtube-nocookie)\.com/playlist\?(?:[^\s#]*&)?list=(?!(?:WL|LL)(?![\w-]))([\w-]+)")  # nobody else can see Watch later and Liked videos
-IN_PLAYLIST = re.compile(r"[?&]list=(?!RD|WL|LL)([\w-]+)")  # a song opened from a real playlist, not from a mix
-LINK = re.compile(f"{VIDEO_ID.pattern}|{PLAYLIST_ID.pattern}")
-WHOLE_LINK = re.compile(r"(?:https?://)?[\w.-]*(?:youtu\.be|youtube\.com|youtube-nocookie\.com)/\S*", re.I)
+# Nobody else can see Watch later (WL), Liked videos (LL), Liked Music (LM) and mixes (RD...). YouTube Music's own lists (RDCLAK...) are for everybody.
+PLAYLIST_ID = re.compile(r"youtube(?:-nocookie)?\.com/(?:playlist\?(?:[^\s#]*?&)??|watch\?|embed/(?:videoseries)?\?(?:[^\s#]*?&)??)list=(?!(?:WL|LL|LM)(?![\w-])|RD(?!CLAK))([\w-]+)", re.I | re.A)
+ALBUM = re.compile(r"music\.youtube\.com/browse/(MPREb_[\w-]+)", re.I | re.A)  # what the address bar says when an album is open
+IN_PLAYLIST = re.compile(r"[?&]list=(?!RD(?!CLAK)|(?:WL|LL|LM)(?![\w-]))([\w-]+)")  # a song opened from a real playlist, not from a mix
+LINK = re.compile(f"{VIDEO_ID.pattern}|{PLAYLIST_ID.pattern}|{ALBUM.pattern}", re.I | re.A)
+WHOLE_LINK = re.compile(r"(?:https?://)?(?<![\w.-])[\w.-]*(?:youtu\.be|youtube\.com|youtube-nocookie\.com|youtubekids\.com)(?![\w.-])\S*", re.I)
 PLAYLIST_MAX = 200
 saving = threading.Lock()  # two songs with the same name can finish at the same time
 
@@ -65,21 +68,25 @@ TEXTS = {
     "soon": "This video isn't out yet. Try again when it is.",
     "live": "This is a live stream. Try again when it's over.",
     "locked": "This video is copy protected. Look for another version.",
+    "premium": "Only for YouTube Premium members. Look for another version.",
     "paid": "You have to buy this video. Look for another version.",
     "account": "Needs a YouTube account. Look for another version.",
-    "changed": "YouTube changed something. Open Tapelift again tomorrow.",
+    "changed": "YouTube changed something. Close Tapelift and open it again tomorrow.",
+    "stuck": "This video keeps getting stuck. Try again later.",
     "unmade": "The MP3 didn't get made. Try again.",
     "gone": "This video isn't available. Look for another version.",
-    "no folder": "Can't find the folder. Change folder, then try again.",
-    "no access": "Can't save in that folder. Change folder, then try again.",
+    "no folder": "Can't find the folder. Press Change folder, then try again.",
+    "no access": "Can't save in that folder. Press Change folder, then try again.",
     "private list": "That playlist is private or gone. If it's yours, make it unlisted on YouTube.",
     "empty list": "There are no songs in that playlist.",
     "no list": "Couldn't read that playlist.",
+    "part": "A part of Tapelift is missing. Install it again.",
     "odd": "Something went wrong. Try again.",
 }
-HOPELESS = {"private", "age", "members", "country", "locked", "paid", "account", "gone"}  # trying again gives the same answer
+HOPELESS = {"private", "age", "members", "country", "locked", "premium", "paid", "account", "gone"}  # trying again gives the same answer
 FOLDER = {"no folder", "no access", "full"}  # another folder can help
 WAITS = {"offline": 10, "break": 600}  # these pass by themselves, so it's worth trying again after this many seconds
+PASSING = FOLDER | {"break", "blocked", "refused", "changed", "part"}  # another day, another network or another folder can help: these songs are offered again next time
 
 
 class DownloadError(Exception):
@@ -114,20 +121,25 @@ def playlist_id(link):
 
 def links(text):
     """Every YouTube link in the text, in order and once each: ("song", its id) or ("playlist", its id)."""
-    return list(dict.fromkeys(("song", m[1]) if m[1] else ("playlist", m[2]) for m in LINK.finditer(text)))
+    for _ in range(3):  # Google, Outlook and Facebook pack a link inside one of their own
+        found = list(dict.fromkeys(("song", m[1]) if m[1] else ("playlist", m[2] or m[3]) for m in LINK.finditer(text)))
+        if found:
+            return found
+        text = urllib.parse.unquote(text)
+    return []
 
 
 def why_not(text):
     """What's wrong with a text that has no link to a song or a playlist in it."""
     if not text.strip():
         return "Paste a YouTube link first."
-    link = WHOLE_LINK.search(text)
+    link = WHOLE_LINK.search(text) or WHOLE_LINK.search(urllib.parse.unquote(text))
     if not link:
         if re.search(r"https?://|www\.|\w\.(?:com|net|org|tv|fm|link)/", text, re.I):
             return "That link isn't from YouTube. Find the song there and copy its link."
-        return "That's not a link. On YouTube, open the song, press Share and copy it."
-    if re.search(r"[?&]list=(?:WL|LL)(?![\w-])", link[0]):
-        return "Only you can see that list. Put the songs in an unlisted playlist first."
+        return "That's not a link. On YouTube, open the song, press Share, then Copy."
+    if re.search(r"[?&]list=(?:WL|LL|LM)(?![\w-])|playlist\?(?:\S*&)?list=RD", link[0]):
+        return "Only you can see that playlist. Put the songs in an unlisted playlist first."
     if re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/live/|/embed/)[\w-]{0,10}(?![\w-])", link[0]):
         return "Part of that link is missing. Copy it again."
     return "That's not a song or a playlist. Open the one you want and copy that link."
@@ -135,7 +147,8 @@ def why_not(text):
 
 def cut(text, longest=30):
     """For a name in the middle of a sentence."""
-    return text if len(text) <= longest else text[:longest - 1].rstrip() + "\u2026"
+    text = text if len(text) <= longest else text[:longest - 1].rstrip() + "\u2026"
+    return f"\u2068{text}\u2069" if any(unicodedata.bidirectional(c) in ("R", "AL") for c in text) else text  # or a number behind an Arabic or Hebrew name jumps in front of it
 
 
 def ask(link, method="GET"):
@@ -143,6 +156,7 @@ def ask(link, method="GET"):
     import certifi
     trust = ssl.create_default_context()
     trust.load_verify_locations(certifi.where())
+    trust.verify_flags &= ~ssl.VERIFY_X509_STRICT  # Python 3.13 turns away the certificates of some school filters that browsers and yt-dlp take
     return urllib.request.urlopen(urllib.request.Request(link, method=method, headers={"User-Agent": "Mozilla/5.0"}), timeout=10, context=trust)
 
 
@@ -218,20 +232,22 @@ def already_saved(folder, name, vid):
 
 # What yt-dlp says, and which problem that is. The first one that fits counts.
 MEANINGS = (
-    (r"getaddrinfo|failed to resolve|timed out|connection (?:refused|reset|aborted)|forcibly closed|network is unreachable|more expected", "offline"),
+    (r"certificate|administrator|winerror 10013|wrong.version.number|tunnel connection failed|expecting value in '<", "blocked"),
+    (r"getaddrinfo|failed to (?:resolve|establish)|timed out|connection (?:refused|reset|aborted|broken)|connectionreset|forcibly closed|unreachable|unable to connect to proxy|eof occurred|more expected", "offline"),
     (r"not a bot|http error (?:429|503)|too many requests|rate.limited|captcha", "break"),
-    (r"certificate", "blocked"),
+    (r"\[ssl|proxyerror", "blocked"),
     (r"http error 403|forbidden", "refused"),
     (r"no space left|not enough space|errno 28", "full"),
     (r"private video|video is private", "private"),
     (r"confirm your age|age.restricted|inappropriate", "age"),
     (r"members.only|join this channel", "members"),
     (r"in your country|in your location|from your location", "country"),
-    (r"premieres in|live event will begin", "soon"),
+    (r"premieres in|live event (?:will begin|has ended)", "soon"),
     (r"drm protected", "locked"),
+    (r"premium", "premium"),
     (r"requires payment|purchase", "paid"),
     (r"sign in", "account"),
-    (r"requested format|no video formats|player response", "changed"),
+    (r"requested format|no video formats|player response|on this app|supported in this application|needs to be reloaded|report this issue", "changed"),
     (r"conversion failed|file is empty", "unmade"),
     (r"unavailable|removed|not available", "gone"),
 )
@@ -243,6 +259,47 @@ def what_happened(error):
     raw = re.sub(r"^ERROR:\s*", "", text).split("\n")[0][:300]
     key = next((key for words, key in MEANINGS if re.search(words, text, re.I)), "odd")
     return Later(key, raw) if key in WAITS else DownloadError(key, raw)
+
+
+def the_cause(error, log):
+    """yt-dlp goes on without an answer it needed. Then the error at the end says little, and the reason is in the warnings."""
+    problem = what_happened(error)
+    if problem.key in ("changed", "odd"):
+        for cause in map(what_happened, (w for w in log.warnings if "caused by" in w)):
+            if cause.key in ("break", "offline", "blocked", "refused"):
+                return cause
+        if any("No supported JavaScript runtime" in w for w in log.warnings):  # Deno is gone, or isn't allowed to run
+            return DownloadError("part", problem.raw)
+    return problem
+
+
+def trust_this_computer():
+    """yt-dlp only trusts the certificates it brings. A school's filter and some antivirus programs add theirs to this computer, and then no song works."""
+    try:
+        from yt_dlp.networking import _helper
+        theirs = _helper.ssl_load_certs
+    except (ImportError, AttributeError):  # a later yt-dlp can look different inside
+        return
+    if theirs.__module__ != __name__:  # once is enough
+        def load(context, *args, **more):
+            theirs(context, *args, **more)
+            context.load_default_certs()
+        _helper.ssl_load_certs = load
+
+
+def patiently(old, new, *, rename=os.replace, **more):
+    """An antivirus or a sync program can be looking at a new file. Then Windows doesn't let anyone rename it for a moment."""
+    for go in range(20):
+        try:
+            return rename(old, new, **more)
+        except PermissionError:
+            if go == 19 or threading.current_thread() is threading.main_thread():  # the window never waits
+                raise
+            time.sleep(0.1)
+
+
+if os.name == "nt":
+    os.replace = patiently  # yt-dlp renames new files too
 
 
 def cant_save(folder):
@@ -262,7 +319,11 @@ def saving_problem(error):
 
 def tidy():
     """Removes what a download left behind when the app or the PC was shut off in the middle."""
-    for old in Path(tempfile.gettempdir()).glob("tapelift-*"):
+    try:
+        left = list(Path(tempfile.gettempdir()).glob("tapelift-*"))
+    except OSError:  # the disk is full
+        return
+    for old in left:
         try:
             if old.is_dir() and time.time() - old.stat().st_mtime > 86400:
                 shutil.rmtree(old, ignore_errors=True)
@@ -270,28 +331,38 @@ def tidy():
             pass
 
 
-def base_options(log=None):
+def base_options(log):
+    try:
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    except RuntimeError as error:  # an antivirus took it away
+        raise DownloadError("part", str(error)) from error
+    try:
+        runtimes = {"deno": {"path": deno.find_deno_bin()}}
+    except OSError:  # most songs still work without this one
+        runtimes = {}
     return {
-        "logger": log or Log(),
+        "logger": log,
         "noprogress": True,
         "socket_timeout": 20,
         "retries": 3,  # not more: Cancel only works while data comes in
         "fragment_retries": 3,
         # Both come with the app, so nothing else has to be installed.
-        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
-        "js_runtimes": {"deno": {"path": deno.find_deno_bin()}},
+        "ffmpeg_location": ffmpeg,
+        "js_runtimes": runtimes,
     }
 
 
 def playlist(code):
     """Returns the playlist's name, its songs as (video id, title, channel, seconds), how many are private or deleted, and if there were too many."""
     import yt_dlp
-    options = {**base_options(), "extract_flat": True, "playlistend": PLAYLIST_MAX + 1}
+    trust_this_computer()
+    log = Log()
+    options = {**base_options(log), "extract_flat": "in_playlist", "playlistend": PLAYLIST_MAX + 1}
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/playlist?list={code}", download=False)
+            info = ydl.extract_info(f"https://music.youtube.com/browse/{code}" if code.startswith("MPREb_") else f"https://www.youtube.com/playlist?list={code}", download=False)
     except yt_dlp.utils.YoutubeDLError as error:
-        problem = what_happened(error)
+        problem = the_cause(error, log)
         if problem.key not in ("offline", "break", "blocked"):
             private = re.search(r"private|does not exist|does the playlist exist|unviewable|not available", problem.raw, re.I)
             problem = DownloadError("private list" if private else "no list", problem.raw)
@@ -310,6 +381,8 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
     It tells how it's going: "found" (title, channel, seconds), then "downloading" 0..1, then "converting" None.
     """
     import yt_dlp  # slow, and must happen after any update
+    trust_this_computer()
+    log = log or Log()
 
     def check():
         if cancelled():
@@ -324,7 +397,11 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
             if total:
                 tell("downloading", min(d.get("downloaded_bytes", 0) / total, 1))
 
-    with tempfile.TemporaryDirectory(prefix="tapelift-", ignore_cleanup_errors=True) as tmp:
+    try:
+        place = tempfile.TemporaryDirectory(prefix="tapelift-", ignore_cleanup_errors=True)
+    except OSError as error:
+        raise DownloadError("full", f"{type(error).__name__}: {error}") from error
+    with place as tmp:
         options = {
             **base_options(log),
             "format": "bestaudio/best",
@@ -342,20 +419,30 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
                 {"key": "EmbedThumbnail"},
             ],
         }
-        try:
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+        for go in range(3):
+            try:
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+                    check()
+                    if info.get("live_status") in ("is_live", "is_upcoming"):
+                        raise DownloadError("live" if info["live_status"] == "is_live" else "soon")
+                    tell("found", (info.get("title") or "", plain(info.get("channel") or info.get("uploader")), info.get("duration")))
+                    name = (Path(ydl.prepare_filename(info)).name.rpartition(".")[0].lstrip(". ") or vid) + ".mp3"  # Macs hide names that start with a dot
+                    if found := already_saved(folder, name, vid):
+                        return found, True
+                    if problem := cant_save(folder):  # before anything is downloaded
+                        raise problem
+                    ydl.process_ie_result(info, download=True)
+                break
+            except yt_dlp.utils.YoutubeDLError as error:
                 check()
-                if info.get("live_status") in ("is_live", "is_upcoming"):
-                    raise DownloadError("live" if info["live_status"] == "is_live" else "soon")
-                tell("found", (info.get("title") or "", plain(info.get("channel") or info.get("uploader")), info.get("duration")))
-                name = (Path(ydl.prepare_filename(info)).with_suffix("").name.lstrip(". ") or vid) + ".mp3"  # Macs hide names that start with a dot
-                if found := already_saved(folder, name, vid):
-                    return found, True
-                ydl.process_ie_result(info, download=True)
-        except yt_dlp.utils.YoutubeDLError as error:
-            check()
-            raise what_happened(error) from error
+                problem = the_cause(error, log)
+                if problem.key == "unmade" and shutil.disk_usage(tmp).free < 50_000_000:
+                    problem = DownloadError("full", problem.raw)
+                if "unable to download video data: http error 403" not in problem.raw.lower() or go == 2:
+                    raise problem from error
+                time.sleep(go + 1)  # YouTube refuses the music itself now and then, and a new go mostly works
+                check()
 
         check()
         made = list(Path(tmp).glob("*.mp3"))
@@ -365,9 +452,11 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
             part = None
             try:
                 folder.mkdir(parents=True, exist_ok=True)
+                if found := already_saved(folder, name, vid):  # the same song from another row, a moment ago
+                    return found, True
                 target = free_path(folder, name)
                 part = target.with_name(target.name + ".part")  # so a full disk never leaves half a song that looks whole
-                shutil.move(made[0], part)
+                shutil.copyfile(made[0], part)  # a move keeps the rights of the temporary folder, and then only this user can open it
                 os.replace(part, target)
             except OSError as error:
                 try:

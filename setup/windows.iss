@@ -88,9 +88,10 @@ begin
   SetEnv('UV_PYTHON_INSTALL_DIR', ExpandConstant('{app}\python'));
   Busy.Show;
   try
-    { Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine. }
-    if Get('Getting Python...', 'venv -q --no-config --allow-existing --managed-python --python cpython-3.13-windows-x86_64 "{app}\venv"')
-      and Get('Getting the downloader and the MP3 maker...', 'pip install -q --no-config --no-cache -U --python "{app}\venv\Scripts\python.exe" -r "{tmp}\requirements.txt"') then
+    { Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine.
+      All parts again each time, so installing it again also repairs. }
+    if Get('Getting Python...', 'venv -q --no-config --no-cache --allow-existing --managed-python --python cpython-3.13-windows-x86_64 "{app}\venv"')
+      and Get('Getting the downloader and the MP3 maker...', 'pip install -q --no-config --no-cache -U --reinstall --python "{app}\venv\Scripts\python.exe" -r "{tmp}\requirements.txt"') then
       Result := ''
     else
       Result := 'Something couldn''t be downloaded. Check your internet, close Tapelift if it''s open, and open this file again.';

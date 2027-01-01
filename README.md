@@ -20,7 +20,7 @@
 <tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist link adds up to 200 songs.</td></tr>
 <tr><td><b>Knows what you copied</b></td><td>Copy a link on YouTube and switch to Tapelift. It shows the song, and one click gets it.</td></tr>
 <tr><td><b>Ready to use</b></td><td>Play a finished song with one click, or drag it into a folder, a chat or a video editor.</td></tr>
-<tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song you already have isn't downloaded again.</td></tr>
+<tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song that's already in the folder isn't downloaded again.</td></tr>
 <tr><td><b>Keeps going</b></td><td>No internet for a while? It waits and goes on. Closed it halfway? Next time it offers to finish.</td></tr>
 <tr><td><b>Stays working</b></td><td>YouTube changes often, so the downloader updates itself once a day.</td></tr>
 </table>
@@ -60,7 +60,9 @@ wget -qO- https://raw.githubusercontent.com/mattlovescode/tapelift/master/instal
 
 Then open **Tapelift** from Spotlight (Mac) or your apps menu (Linux).
 
-It needs macOS 12 or newer, or a Linux from 2018 or newer. On something older you get version 1.0, which does the same with a plainer window.
+If it stops with an error, check your internet and paste the line again.
+
+It needs macOS 12 or newer, or a Linux from 2020 or newer. On something older you get version 1.0. It gets songs and playlists too, in a plainer window.
 
 You don't need anything else first, and it doesn't ask for admin rights.
 

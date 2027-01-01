@@ -5,6 +5,7 @@ import math
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 import PySide6
@@ -45,22 +46,37 @@ C = {name: QColor(light) for name, (light, _) in TABLE.items()}  # the colors of
 
 
 def follow_colors(app, changed=lambda: None):
-    """Keeps C and the palette right: light, dark, and the contrast themes of Windows, also when the person switches while the app is open."""
+    """Keeps C and the palette right: light, dark, the contrast themes of Windows and more contrast on a Mac, also when the person switches while the app is open."""
+    last = [False]
+
+    def more_contrast():
+        return not sys.platform.startswith("linux") and system.wishes()[2]
+
+    def theirs(number):  # not from QPalette(): that one has our own colors by now, and its Highlight is never the theme's
+        c = ctypes.windll.user32.GetSysColor(number)
+        return QColor(c & 255, c >> 8 & 255, c >> 16 & 255)
+
     def swap(*_):
-        palette, dark = QPalette(), app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        palette, dark, last[0] = QPalette(), app.styleHints().colorScheme() == Qt.ColorScheme.Dark, more_contrast()
         C.update({name: QColor(both[dark]) for name, both in TABLE.items()})
-        if system.WINDOWS and system.wishes()[2]:
-            role = QPalette.ColorRole
-            for names, r in (("shell paper glass track", role.Window), ("ink faded rule edge good bad", role.WindowText), ("link", role.Link), ("blue ring progress orange", role.Highlight), ("on blue", role.HighlightedText)):
-                C.update({name: palette.color(r) for name in ([names] if names == "on blue" else names.split())})
-            C["blue over"] = C["blue"]
+        if last[0] and system.WINDOWS:
+            for names, number in (("shell,paper,glass,track", 5), ("ink,faded,rule,edge,good,bad", 8), ("link", 26), ("blue,blue over,ring,progress,orange", 13), ("on blue", 14)):
+                C.update({name: theirs(number) for name in names.split(",")})
+        elif last[0]:
+            C.update(rule=C["edge"], edge=C["faded"], faded=C["ink"])
         for role, name in ((QPalette.ColorRole.Window, "shell"), (QPalette.ColorRole.Base, "paper"), (QPalette.ColorRole.AlternateBase, "shell"), (QPalette.ColorRole.Button, "paper"), (QPalette.ColorRole.ToolTipBase, "paper"),
                            (QPalette.ColorRole.WindowText, "ink"), (QPalette.ColorRole.Text, "ink"), (QPalette.ColorRole.ButtonText, "ink"), (QPalette.ColorRole.ToolTipText, "ink"), (QPalette.ColorRole.PlaceholderText, "faded"),
                            (QPalette.ColorRole.Highlight, "blue"), (QPalette.ColorRole.HighlightedText, "on blue"), (QPalette.ColorRole.Link, "link"), (QPalette.ColorRole.Mid, "edge")):
             palette.setColor(role, C[name])
         app.setPalette(palette)
         changed()
+
+    def look_again(state):  # from one contrast theme to another Qt doesn't tell
+        if state == Qt.ApplicationState.ApplicationActive and (last[0] or more_contrast()):
+            swap()
+
     app.styleHints().colorSchemeChanged.connect(swap)
+    app.applicationStateChanged.connect(look_again)
     swap()
 
 
@@ -85,7 +101,10 @@ def font(pixels, weight=500, wide=False, digits=False):
     if wide:
         f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 97.5)
     if digits:
-        f.setFeature(QFont.Tag("tnum"), 1)
+        try:
+            f.setFeature(QFont.Tag("tnum"), 1)
+        except TypeError:  # PySide6 6.8: what an ARM Linux from before 2024 gets
+            pass
     return f
 
 
@@ -180,7 +199,7 @@ class Loop(QObject):
         super().__init__(widget)
         self.widget, self.wanted, self.handle = widget, False, None
         self.turn = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=ms, loopCount=-1)
-        self.turn.valueChanged.connect(draw)
+        self.turn.valueChanged.connect(lambda value: self.look() if CALM[0] else draw(value))
 
     def run(self, on):
         self.wanted = on
@@ -327,7 +346,16 @@ def dress(app):
     app.styleHints().setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)  # Tab skips buttons on a Mac otherwise
     load_fonts()
     app.setFont(font(13))
-    CALM[0] = system.wishes()[0] if not sys.platform.startswith("linux") else False
+
+    def listen():
+        CALM[0] = system.wishes()[0]
+
+    def ask(state=Qt.ApplicationState.ApplicationActive):  # again each time the app comes to the front
+        if state == Qt.ApplicationState.ApplicationActive:
+            threading.Thread(target=listen, daemon=True).start() if sys.platform.startswith("linux") else listen()  # it takes a moment there
+
+    app.applicationStateChanged.connect(ask)
+    ask()
     follow_colors(app)
     gc.collect(), gc.freeze(), gc.disable()  # Python may only clean up in the window's thread: a download thread could take a piece of the window along (PYSIDE-3536)
     timer = QTimer(app, interval=10000, timeout=gc.collect)

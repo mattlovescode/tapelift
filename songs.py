@@ -20,6 +20,7 @@ from downloader import cut
 
 VERSION = "1.1"
 HERE = Path(__file__).resolve().parent
+STAMP = Path(sys.prefix) / "last-update"  # its time says when the downloader was last updated
 NEWEST = "https://github.com/mattlovescode/tapelift/releases/latest"
 AT_ONCE = 2  # songs downloading at the same time
 STUCK = 5  # goes for a song that gets stuck while the internet is fine
@@ -41,11 +42,12 @@ def clock(moment):
 class Note:
     """One line for the person: the text, if it's bad news, and maybe one thing they can do about it.
 
-    about: "answer" (to what they just did), "hold", "update", "reading", "count", "end" or "new" (a new Tapelift), for a window that shows some of these elsewhere.
+    about: "answer" (to what they just did), "link" (why what they pasted is no good), "hold", "update", "reading", "count", "end" or "new" (a new Tapelift), for a window that shows some of these elsewhere.
     """
 
     def __init__(self, text="", bad=False, action="", do=None, about="answer"):
         self.text, self.bad, self.action, self.do, self.about = text, bad, action, do, about
+        self.spoken = text + (f" Button: {action}." if action else "")
 
 
 class Offer:
@@ -62,7 +64,7 @@ class Offer:
 
     def __init__(self, kind, says, code="", links=(), left=(), yes="Get MP3", no="No thanks"):
         self.kind, self.says, self.vid, self.links, self.left, self.yes, self.no = kind, says, code, links, left, yes, no
-        self.title, self.artist, self.cover, self.looking = "", "", None, bool(code)
+        self.title, self.artist, self.cover, self.looking, self.bare = "", "", None, bool(code), False
 
     @property
     def name(self):
@@ -75,6 +77,7 @@ class Playlist:
 
     def __init__(self, code):
         self.code, self.name, self.cover, self.songs, self.reading = code, "", None, [], True
+        self.waits = self.bare = False  # waits for the internet. bare: there's no picture to be had
 
 
 class Song:
@@ -91,9 +94,9 @@ class Song:
     def __init__(self, vid, folder, title="", artist="", seconds=None, playlist=None, inside=""):
         self.vid, self.folder, self.title, self.artist, self.seconds, self.playlist = vid, Path(folder), title, artist, seconds, playlist
         self.inside = inside  # the playlist its link came from, if only this song was wanted
-        self.cover = None  # a small JPEG as bytes, once it's here
+        self.cover, self.bare = None, False  # a small JPEG as bytes, once it's here. bare: there's none to be had
         self.looking = not title  # its name is on its way
-        self.path, self.had, self.lost, self.turn, self.breaks = None, False, False, (0, 0), 0
+        self.path, self.had, self.lost, self.turn, self.place, self.breaks = None, False, False, (0, 0), (0, 0), 0
         self.restart()
 
     def restart(self):
@@ -135,6 +138,7 @@ class Songs(QObject):
     grouped = Signal(object)  # a Playlist came, changed or went (then it isn't in `lists` any more)
     offered = Signal(object)  # `offer` is different: an Offer, or None
     counted = Signal()  # totals(), hold, updating or folder are different
+    pointed = Signal(object)  # what the line says is about this song, so it should be in sight
     said = Signal(object)  # what the line under the link box should say now: a Note, maybe an empty one
     spoken = Signal(str, bool)  # what a screen reader should say, and if it should interrupt
     finished = Signal(object)  # nothing is busy any more: the Totals of the batch that just ended
@@ -158,9 +162,11 @@ class Songs(QObject):
         self.going = False  # a batch is on its way
         self.unseen = False  # something finished and the person hasn't looked at the window since
         self.numbers, self.names = itertools.count(1), queue.PriorityQueue()
-        self.folder, self.newest = self.saved_folder(), self.kept().get("newest", "")
         self._heard.connect(self.hear, Qt.ConnectionType.QueuedConnection)
-        self.fade = QTimer(self, singleShot=True, timeout=self.forget_answer)
+        system.no_player = lambda: self._heard.emit("no player", None, None, None)
+        self.folder_look = None  # a thread that looks if the folder is there
+        self.folder, self.newest = self.saved_folder(), self.kept().get("newest", "")
+        self.fade = QTimer(self, singleShot=True, timeout=self.fade_answer)
         self.pause = QTimer(self, singleShot=True, timeout=self.try_now)
         self.watch = QTimer(self, interval=2000, timeout=self.look_for_slow)
         self.save = QTimer(self, singleShot=True, interval=1000, timeout=self.keep_unfinished)
@@ -174,37 +180,53 @@ class Songs(QObject):
         """Adds every YouTube link in the text and starts. Without one it says what's wrong and returns False."""
         found = downloader.links(text)
         if not found:
-            self.say(downloader.why_not(text), bad=True)
+            self.say(downloader.why_not(text), bad=True, about="link")
             return False
         self.used.update(found)
+        known = self.offer if self.offer and self.offer.title else None
         if self.offer and self.offer.kind != "left":
             self.propose(None)
         codes = [code for kind, code in found if kind == "song"]
         inside = downloader.IN_PLAYLIST.search(text) if len(found) == 1 and codes else None
-        new, again, there = self.add([Song(code, self.folder, inside=inside[1] if inside else "") for code in codes])
+        songs = [Song(code, self.folder, inside=inside[1] if inside else "") for code in codes]
+        for song in songs:
+            if known and song.vid == known.vid:  # its name was here already
+                song.title, song.artist, song.cover, song.looking = known.title, known.artist, known.cover, False
+        new, again, there = self.add(songs)
         for kind, code in found:
             if kind == "playlist":
                 self.read(code)
-        if inside and (new or again):
-            self.say("Got just this song. It's part of a playlist.", action="Get the whole playlist", do=lambda: self.read(inside[1]))
+        words, bad = text.split(), ""
+        if all(re.match(r"(?:https?://|www\.)\S", w, re.I) or downloader.links(w) for w in words):  # a list of links, not a text with links in it
+            lost = sum(not downloader.links(w) for w in words)
+            bad = f" {many(lost, 'link')} didn't work." if lost else ""
+        if inside and not any(p.code == inside[1] for p in self.lists):
+            for song in new + again + there:
+                song.inside = inside[1]
+            says = "Added just this song." if new else "Trying that song again." if again else "That song is already in the list."
+            self.say(f"{says} It's part of a playlist.{bad}", action="Get the whole playlist", do=lambda: self.read(inside[1]))
         elif len(codes) == 1:
             if new:
-                self.say("", spoken=f"Added. {many(len(self.songs))} in the list.")
+                self.say(f"Added 1 song.{bad}" if bad else "", spoken=f"Added. {many(len(self.songs))} in the list.{bad}")
             else:
-                self.say("Trying that song again." if again else "That song is already in the list.")
+                self.say(("Trying that song again." if again else "That song is already in the list.") + bad)
         elif codes:
-            fresh = len(new) + len(again)
-            if not fresh:
-                self.say(f"Those {len(codes)} songs are already in the list.")
+            if new or again:
+                says = [f"Added {many(len(new))}."] * bool(new) + [f"Trying {many(len(again))} again."] * bool(again)
+                self.say(" ".join(says) + (f" {len(there):,} {'was' if len(there) == 1 else 'were'} already in the list." if there else "") + bad)
             else:
-                self.say(f"Added {many(fresh)}." + (f" {len(there):,} {'was' if len(there) == 1 else 'were'} already in the list." if there else ""))
+                self.say(f"Those {len(codes):,} songs are already in the list.{bad}")
+        elif bad:
+            self.say(bad.strip())
+        if len(codes) == 1 and not new:
+            self.pointed.emit((again + there)[0])
         return True
 
     def paste_clipboard(self):
         """For the button. What's on the clipboard is never shown: it could be a password."""
         text = system.clipboard().text()
         if not text.strip():
-            self.say("Nothing copied yet. On YouTube, press Share, then Copy link.", bad=True)
+            self.say("Nothing copied yet. On YouTube, press Share, then Copy.", bad=True, about="link")
             return False
         return self.paste(text)
 
@@ -232,6 +254,14 @@ class Songs(QObject):
         if offer or self.offer:
             self.offer = offer
             self.offered.emit(offer)
+            if offer and self.answer and self.answer.about == "link":  # the next link is here, so the last one doesn't matter any more
+                self.forget_answer()
+            if offer and not offer.looking:  # a song or a playlist gets its name first
+                self.tell_offer()
+
+    def tell_offer(self):
+        if offer := self.offer:
+            self.spoken.emit(offer.says + (f", {offer.name}" if offer.name else "") + f". Button: {offer.yes}.", False)
 
     def take(self):
         """Yes to the offer."""
@@ -239,7 +269,7 @@ class Songs(QObject):
         if offer and offer.kind == "left":
             self.propose(None)
             self.add([Song(*song) for song in offer.left], turn=1)
-            self.say(f"Getting the last {many(len(offer.left))}.")
+            self.say("Getting the song from last time." if len(offer.left) == 1 else f"Getting the {len(offer.left):,} songs from last time.")
             self.look_at_clipboard(self.copied)
         elif offer:
             self.paste(offer.text)
@@ -263,14 +293,16 @@ class Songs(QObject):
             if not known:
                 there[song.vid, song.folder] = song
                 new.append(song)
+            elif known in again:
+                pass
             elif known.state in ("failed", "cancelled") or self.is_lost(known):
                 again.append(known)
             elif known not in new:
                 old.append(known)
         if new:
             self.songs[:0] = new
-            self.line_up(new, turn)
             self.added.emit(new, 0)
+            self.line_up(new, turn)
         if again:
             self.again(*again)
         self.count()
@@ -283,7 +315,7 @@ class Songs(QObject):
             self.lists.insert(0, playlist)
             self.names.put((0, next(self.numbers), playlist))
             self.grouped.emit(playlist)
-            self.say("")
+            self.say("", spoken="Reading the playlist.")
             if self.ready:
                 self.start_reading(playlist)
             self.count()
@@ -307,18 +339,25 @@ class Songs(QObject):
 
     def cancel_all(self, songs=None):
         """All of them, or these. It can be undone."""
-        if songs is None:
-            for playlist in [p for p in self.lists if p.reading]:
-                self.drop(playlist)
+        lists = [p for p in self.lists if p.reading] if songs is None else []
+        for playlist in lists:
+            self.drop(playlist)
         stopped = self.cancel(*(self.songs if songs is None else songs))
-        if stopped:
-            self.say(f"Cancelled {many(len(stopped))}.", action="Undo", do=lambda: self.again(*[s for s in stopped if s.state == "cancelled"]))
-        else:
-            self.say("Cancelled.")
+        if not stopped:
+            self.count()
+
+        def undo():
+            self.say("")
+            self.again(*[s for s in stopped if s.state == "cancelled"])
+            for playlist in lists:
+                self.read(playlist.code)
+
+        if stopped or lists:
+            self.say(f"Cancelled {many(len(stopped)) if stopped else 'the playlist'}.", action="Undo", do=undo)
 
     def again(self, *songs):
         """Another go for these: they're next."""
-        songs = [s for s in songs if not s.busy and s in self.songs]
+        songs = [s for s in dict.fromkeys(songs) if not s.busy and s in self.songs]
         for song in songs:
             if song.problem in downloader.FOLDER:
                 song.folder = self.folder
@@ -331,10 +370,10 @@ class Songs(QObject):
 
     def failed(self):
         """The ones that didn't work this time and still can."""
-        return [s for s in self.songs if s.state == "failed" and s.problem not in downloader.HOPELESS]
+        return [s for s in self.batch if s.state == "failed" and s.problem not in downloader.HOPELESS]
 
     def again_failed(self):
-        self.say("")
+        self.say("", spoken=f"Trying {many(len(self.failed()))} again.")
         self.again(*self.failed())
 
     def clear(self):
@@ -351,7 +390,7 @@ class Songs(QObject):
         self.batch = [s for s in self.batch if s not in gone]
         self.removed.emit(songs)
         self.tidy_lists()
-        saved = any(s.state == "saved" for s in songs)
+        saved = any(s.state == "saved" and not s.lost for s in songs)
         stay = f" {'Your MP3s stay' if everything else 'The MP3 stays'} in the folder." if saved else ""
         self.result = None
         self.say(("List cleared." if everything else "Removed from the list.") + stay, action="Undo", do=lambda: self.put_back(songs, len(self.songs) if everything else place))
@@ -362,13 +401,12 @@ class Songs(QObject):
         if songs:
             place = min(place, len(self.songs))
             self.songs[place:place] = songs
-            for song in songs:
-                if song.playlist and song.playlist not in self.lists:
-                    self.lists.append(song.playlist)
-                    self.grouped.emit(song.playlist)
-                if song.playlist:
-                    song.playlist.songs = [s for s in self.songs if s.playlist is song.playlist]
             self.added.emit(songs, place)
+            for playlist in dict.fromkeys(s.playlist for s in songs if s.playlist):
+                if playlist not in self.lists:
+                    self.lists.append(playlist)
+                playlist.songs = [s for s in self.songs if s.playlist is playlist]
+                self.grouped.emit(playlist)
         self.say("")
         self.count()
 
@@ -398,7 +436,7 @@ class Songs(QObject):
     def says(self, song):
         """The second line of a song's row."""
         if song.state == "waiting":
-            return "Waiting for the internet" if self.hold and self.hold.kind == "offline" else "Waiting for YouTube" if self.hold else "Getting ready" if self.updating else "Waiting"
+            return "Waiting for the internet" if self.hold and self.hold.kind == "offline" else "Waiting for YouTube" if self.hold else "Waiting" if self.ready else "Getting ready"
         if song.state == "working":
             return "Slow internet, still going" if song.slow else {"downloading": f"Downloading, {int(song.fraction * 100)}%", "converting": "Making the MP3", "again": "Trying again"}.get(song.step, "Starting")
         if song.state == "saved":
@@ -422,6 +460,8 @@ class Songs(QObject):
 
     def act(self, key, song):
         """Does one of those."""
+        if key == "again" and song.lost and not self.is_lost(song):  # the stick it's on is back in
+            return
         if key in ("play", "show", "copy"):
             if not self.is_lost(song):
                 {"play": system.play, "show": system.show, "copy": system.copy_file}[key](song.path)
@@ -443,23 +483,31 @@ class Songs(QObject):
 
     def is_lost(self, song):
         """Looks if the MP3 is still where it was saved. Call it before a drag too."""
-        lost = song.state == "saved" and not song.path.exists()
+        lost = song.state == "saved" and not os.path.exists(song.path)  # this one never raises, whatever the disk says
         if lost != song.lost:
             song.lost = lost
             self.changed.emit(song)
+            if self.batch == [song]:  # "Saved to Music." isn't true any more, or again
+                self.result = None
+                self.show_line()
             self.spoken.emit(f"{song.spoken}, {self.says(song)}.", False)
         return lost
 
     # ---------- the line under the link box, the title bar, the screen reader ----------
-    def say(self, text, bad=False, action="", do=None, spoken=""):
+    def say(self, text, bad=False, action="", do=None, spoken="", about="answer"):
         """Answers what the person just did. After a while the line goes back to how the list is doing."""
-        self.answer = Note(text, bad, action, do) if text else None
+        self.answer = Note(text, bad, action, do, about) if text else None
         self.fade.stop()
-        if text and not bad:
-            self.fade.start(60000 if action else 8000)
+        if text:
+            self.fade.start(60000 if action or bad else 8000)
         self.show_line()
         if spoken or text:
             self.spoken.emit(spoken or text + (f" Button: {action}." if action else ""), bad)
+
+    def fade_answer(self):
+        if self.answer and self.answer.bad and not self.line().text:  # bad news stays until there's something else to say
+            return self.fade.start(60000)
+        self.forget_answer()
 
     def forget_answer(self):
         self.answer = None
@@ -467,7 +515,7 @@ class Songs(QObject):
 
     def show_line(self):
         note = self.answer or self.line()
-        if not self.shown or (note.text, note.action, note.bad) != (self.shown.text, self.shown.action, self.shown.bad):
+        if not self.shown or note is self.answer is not self.shown or (note.text, note.action, note.bad) != (self.shown.text, self.shown.action, self.shown.bad):
             self.shown = note
             self.said.emit(note)
 
@@ -495,17 +543,18 @@ class Songs(QObject):
         songs = [s for s in self.batch if s.state != "cancelled"]
         places = {s.folder for s in songs if s.state == "saved"}
         where = f"in {cut(folder_name(*places))}" if len(places) == 1 else "saved"
-        again = ("Try those again" if t.failed > 1 else "Try it again", self.again_failed) if self.failed() else ("Open folder", self.open_folder)
+        can, show = len(self.failed()), self.open_folder if len(places) != 1 or self.folder in places else lambda: self.open_folder(*places)  # where these songs are, also when the folder is another one by now
+        again = (f"Try {can:,} again" if can < t.failed else "Try those again" if can > 1 else "Try it again", self.again_failed) if can else ("Open folder", show)
         if t.size == 1 and t.saved:
             return Note(f"Saved to {cut(folder_name(*places))}." if not songs[0].had else "", False, "", None, "end")
         if t.size < 2:
             return None
         if not t.saved:
-            return Note(f"None of the {t.size:,} songs worked.", True, *(again if self.failed() else ("", None)), "end")
+            return Note("Neither song worked." if t.size == 2 else f"None of the {t.size:,} songs worked.", True, *(again if can else ("", None)), "end")
         if t.failed:
             return Note(f"{many(t.saved)} {'is' if t.saved == 1 else 'are'} saved, {t.failed:,} didn't work.", True, *again, "end")
         had = sum(s.had for s in songs)
-        return Note(f"{'Both' if t.saved == 2 else f'All {t.saved:,}'} songs are {where}." + (f" {had:,} {'was' if had == 1 else 'were'} there already." if 0 < had < t.saved else ""), False, "Open folder", self.open_folder, "end")
+        return Note(f"{'Both' if t.saved == 2 else f'All {t.saved:,}'} songs are {where}." + (f" {had:,} {'was' if had == 1 else 'were'} there already." if 0 < had < t.saved else ""), False, "Open folder", show, "end")
 
     def title(self):
         """For the title bar and the taskbar: the number first, because the end gets cut off there."""
@@ -520,6 +569,8 @@ class Songs(QObject):
 
     def seen(self):
         """The person is looking at the window."""
+        if lost := [s for s in self.songs if s.lost]:  # the stick they're on can be back in. In a thread, because a disk can take its time
+            threading.Thread(target=lambda: [self._heard.emit("back", s, None, None) for s in lost if os.path.exists(s.path)], daemon=True).start()
         if self.unseen:
             self.unseen = False
             self.counted.emit()
@@ -539,11 +590,12 @@ class Songs(QObject):
 
     def saved_folder(self):
         folder = self.kept().get("folder")
-        if isinstance(folder, str) and folder:
-            if Path(folder).is_dir():
-                return Path(folder)
-            QTimer.singleShot(0, lambda: self.say(f"Can't find {cut(folder_name(folder))}. Songs go to {cut(folder_name(downloader.MUSIC))} for now.", bad=True))
-        return downloader.MUSIC
+        if not isinstance(folder, str) or not folder:
+            return downloader.MUSIC
+        # in a thread: a network drive can take 20 seconds to say no, and a disk that sleeps 10 to say yes
+        self.folder_look = threading.Thread(target=lambda: os.path.isdir(folder) or self._heard.emit("no folder", Path(folder), None, None), daemon=True)
+        self.folder_look.start()
+        return Path(folder)
 
     @property
     def folder_name(self):
@@ -556,18 +608,21 @@ class Songs(QObject):
             return self.say(f"Can't save in {cut(folder_name(folder))}. Choose another folder.", bad=True)
         self.folder = folder
         self.keep(folder=str(folder))
-        self.say(f"Songs you add from now on go to {cut(self.folder_name)}." if self.totals().busy else f"Songs go to {cut(self.folder_name)} now.")
+        if self.result:  # its button still opens the folder those songs are in
+            self.result = self.result_of(self.totals(self.batch))
+        self.say(f"Songs you add from now on go to {cut(self.folder_name)}." if self.songs else f"Songs go to {cut(self.folder_name)} now.")
         self.counted.emit()
 
-    def open_folder(self):
+    def open_folder(self, folder=None):
+        folder = folder or self.folder
         try:
-            if self.folder == downloader.MUSIC:
-                self.folder.mkdir(parents=True, exist_ok=True)
-            if self.folder.is_dir():
-                return system.show(self.folder)
+            if folder == downloader.MUSIC:
+                folder.mkdir(parents=True, exist_ok=True)
+            if folder.is_dir():
+                return system.show(folder)
         except OSError:
             pass
-        self.say(f"Can't find {cut(self.folder_name)}. Change the folder to choose another.", bad=True)
+        self.say(f"Can't find {where(folder)}. Press Change folder to choose another.", bad=True)
 
     # ---------- what wasn't finished when Tapelift closed ----------
     def unfinished_file(self):
@@ -578,7 +633,8 @@ class Songs(QObject):
         file = self.unfinished_file()
         if not file:
             return
-        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy] + [list(s) for s in (self.offer.left if self.offer else ())]
+        left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [list(s) for s in (self.offer.left if self.offer else ())]
+        left = list({(s[0], s[1]): s for s in left}.values())  # no doubles
         try:
             write(file, left) if left else file.unlink(missing_ok=True)
         except OSError:
@@ -591,6 +647,8 @@ class Songs(QObject):
             return
         if left:
             self.offer = Offer("left", f"{many(len(left))} didn't finish last time", left=left, yes="Finish them" if len(left) > 1 else "Finish it", no="Forget them" if len(left) > 1 else "Forget it")
+            mine = self.offer
+            QTimer.singleShot(0, lambda: QTimer.singleShot(2000, lambda: self.offer is mine and self.tell_offer()))  # two seconds after the window is up: before that nobody knows there's a screen reader
 
     def leave(self):
         """The window is closing."""
@@ -650,7 +708,7 @@ class Songs(QObject):
                 if not (self.answer and self.answer.action):
                     self.answer = None
                 if now.size > 1 and self.result:
-                    self.spoken.emit(self.result.text, False)
+                    self.spoken.emit(self.result.spoken, False)
                 self.finished.emit(now)
         self.show_line()
         self.counted.emit()
@@ -659,6 +717,10 @@ class Songs(QObject):
         """Ends a break early. If it's still too soon, YouTube will say so."""
         self.hold = None
         self.pause.stop()
+        for playlist in self.lists:
+            if playlist.waits:
+                playlist.waits = False
+                self.start_reading(playlist)
         for song in self.songs:
             if song.busy:
                 self.changed.emit(song)
@@ -674,13 +736,23 @@ class Songs(QObject):
             self.pause.start(seconds * 1000)
         else:
             threading.Thread(target=self.wait_for_internet, args=(self.hold,), daemon=True).start()
+        self.waiting_changed()
+
+    def waiting_changed(self):
+        """They all say something else now."""
+        for song in self.songs:
+            if song.state == "waiting":
+                self.changed.emit(song)
 
     def look_for_slow(self):
-        for song in self.running:
-            slow = song.step == "downloading" and time.monotonic() - song.heard > 10
+        for song in list(self.running):
+            slow = time.monotonic() - song.heard > {"downloading": 10, "starting": 25}.get(song.step, 1e9)
             if slow != song.slow:
                 song.slow = slow
                 self.changed.emit(song)
+                self.counted.emit()
+                if slow and song.step == "starting" and not self.hold:  # some networks swallow everything, and then this takes minutes
+                    threading.Thread(target=lambda: downloader.online() or self._heard.emit("nothing", None, None, None), daemon=True).start()
 
     # ---------- what the other threads report ----------
     def hear(self, kind, thing, value, cancel):
@@ -688,16 +760,33 @@ class Songs(QObject):
             return self.hear_name(kind, thing, value)
         if kind == "updating":
             self.updating = not self.ready
-            for song in self.songs:
-                if song.state == "waiting":
-                    self.changed.emit(song)
+            self.waiting_changed()
             return self.count()
+        if kind == "no folder":
+            if self.folder == thing:
+                self.folder = downloader.MUSIC
+                for song in self.songs:
+                    if song.state == "waiting" and song.folder == thing:
+                        song.folder = self.folder
+                self.say(f"Can't find {where(thing)}. Songs go to your Music folder for now.", bad=True)
+                self.counted.emit()
+            return
+        if kind == "no player":
+            return self.say("Nothing on this computer plays MP3s yet. Get a music player, then press Play.", bad=True)
+        if kind == "back":
+            return thing.lost and self.is_lost(thing)
         if kind == "ready":
             self.ready, self.updating = True, False
             for playlist in self.lists:
                 if playlist.reading:
                     self.start_reading(playlist)
+            self.waiting_changed()
             return self.count()
+        if kind == "nothing":  # no answer from YouTube at all
+            if self.running and not self.hold:
+                self.wait_for("offline", downloader.WAITS["offline"])
+                self.count()
+            return
         if kind == "online":
             if self.hold is thing:
                 self.try_now()
@@ -707,7 +796,7 @@ class Songs(QObject):
             self.keep(newest=value)
             return self.show_line()
         if kind in ("playlist", "no playlist"):
-            return self.hear_playlist(kind, thing, value)
+            return self.hear_playlist(kind, thing, value, cancel)
         song = thing
         if song not in self.songs or cancel is not song.cancel or cancel.is_set() and kind != "saved":  # from before it was cancelled, removed or started again
             return
@@ -727,6 +816,9 @@ class Songs(QObject):
         song.looking, few = False, len(self.batch) <= 3
         if kind == "saved":
             self.blocked = 0
+            for other in self.songs:
+                if other.turn[0] == 2 and other.breaks == 1:  # YouTube answers again, so this one gets its place back. Only once: after that it's the song
+                    other.turn = other.place
             song.state, (song.path, song.had) = "saved", value
             if few:
                 self.spoken.emit(f"{song.spoken}, {'already in your folder' if song.had else 'saved'}.", False)
@@ -747,13 +839,18 @@ class Songs(QObject):
 
     def fail(self, song, problem):
         song.state, song.note, song.problem, song.raw = "failed", str(problem), problem.key, problem.raw
+        if problem.key in ("changed", "refused"):  # then the next start gets the newest downloader, however short ago the last time was
+            try:
+                os.utime(STAMP, (0, 0))
+            except OSError:
+                pass
 
     def hear_later(self, song, problem, took, online):
         """Not this song's fault, or so it seems: it can have another go."""
         if problem.key == "offline" and online:  # the rest of the internet is fine, so this one is stuck
             song.stuck += 1 if took < 30 else 2
             if song.stuck >= STUCK:
-                return self.hear("failed", song, problem, song.cancel)
+                return self.hear("failed", song, downloader.DownloadError("stuck", problem.raw), song.cancel)
             song.step, song.fraction = "again", 0.0
             cancel = song.cancel
             QTimer.singleShot(5000, lambda: song.cancel is cancel and song.state == "working" and self.go(song))
@@ -766,38 +863,45 @@ class Songs(QObject):
                 if song.breaks >= BREAKS:
                     self.fail(song, problem)
                 elif self.blocked == 1 and any(s.state == "waiting" for s in self.songs if s is not song):  # maybe it's only this one: let another one try first
-                    song.turn = (2, next(self.numbers))
+                    song.place, song.turn = song.turn, (2, next(self.numbers))
             if not self.hold and (problem.key == "offline" or self.blocked > 1 or not any(s.state == "waiting" for s in self.songs if s is not song)) and song.busy:
                 self.wait_for(problem.key, problem.wait)
-                self.spoken.emit(self.line().text, False)
-                for other in self.songs:
-                    if other.state == "waiting":
-                        self.changed.emit(other)
+                self.spoken.emit(self.line().spoken, False)
         self.changed.emit(song)
         self.count()
 
     def hear_name(self, kind, thing, value):
         """A song's, an offer's or a playlist's name or picture is here, or can't be found (None)."""
-        if isinstance(thing, Playlist):
-            if thing in self.lists:
-                if kind == "cover":
-                    thing.cover = value
-                elif value and not thing.name:
-                    thing.name = value[0]
-                self.grouped.emit(thing)
-        elif thing is self.offer or thing in self.songs:
-            if kind == "cover":
-                thing.cover = value
-            else:
-                thing.looking = False
-                if value and not thing.title:
-                    thing.title, thing.artist = value
-            self.offered.emit(thing) if thing is self.offer else self.changed.emit(thing)
+        if kind == "cover":
+            thing.cover, thing.bare = value or thing.cover, not (value or thing.cover)
+        elif isinstance(thing, Playlist):
+            thing.name = thing.name or (value[0] if value else "")
+        else:
+            thing.looking = False
+            if value and not thing.title:
+                thing.title, thing.artist = value
+        if thing is self.offer:
+            self.offered.emit(thing)
+            if kind == "name":
+                self.tell_offer()
+        elif thing in self.songs:  # not if it was just removed, but then it can still come back with its name
+            self.changed.emit(thing)
+        elif thing in self.lists:
+            self.grouped.emit(thing)
+            self.show_line()
 
-    def hear_playlist(self, kind, playlist, value):
+    def hear_playlist(self, kind, playlist, value, away):
         if playlist not in self.lists:  # cancelled while it was being read
             return
+        if away:  # it waits for the internet, like a song
+            playlist.waits = True
+            if not self.hold:
+                self.wait_for("offline", value.wait)
+                self.spoken.emit(self.line().spoken, False)
+            return self.count()
         if kind == "no playlist":
+            if value.key == "offline":  # the internet is fine by now, and this line stays
+                value = downloader.DownloadError("no list", value.raw)
             self.drop(playlist)
             self.say(str(value), bad=True, action="Try again", do=lambda: self.read(playlist.code))
             return self.count()
@@ -808,7 +912,9 @@ class Songs(QObject):
         self.grouped.emit(playlist) if new else self.drop(playlist)
         fresh, name = len(new) + len(again), cut(name)
         if not fresh:
-            text = f"All {many(len(songs))} from {name} are already in the list." if len(songs) > 1 else f"The song from {name} is already in the list."
+            which = f"The first {len(songs):,} songs" if more else f"All {len(songs):,} songs" if len(songs) > 2 else "Both songs"
+            text = f"{which} from {name} are already in the list." if len(songs) > 1 else f"The song from {name} is already in the list."
+            text += " For the rest, paste their links." if more else ""
         elif more:
             text = f"Added {many(fresh)}. Only the first {downloader.PLAYLIST_MAX} fit. For the rest, paste their links."
         else:
@@ -816,18 +922,19 @@ class Songs(QObject):
             if there:
                 text += f" {len(there):,} {'was' if len(there) == 1 else 'were'} already in the list."
             elif skipped:
-                text += f" {skipped:,} {'is' if skipped == 1 else 'are'} private or deleted."
+                text += f" {skipped:,} {'other is' if skipped == 1 else 'others are'} private or deleted."
         self.say(text)
         self.count()
 
     # ---------- other threads: they only talk to the list through _heard ----------
     def prepare(self):
         downloader.tidy()
-        stamp = Path(sys.prefix) / "last-update"
-        if not stamp.exists() or time.time() - stamp.stat().st_mtime > 86400:
+        if self.folder_look:
+            self.folder_look.join()  # before any song starts
+        if not 0 <= time.time() - (os.path.getmtime(STAMP) if os.path.exists(STAMP) else 0) < 28800:  # 8 hours: once a day for whoever opens it at about the same time each day
             soon = threading.Timer(1.5, lambda: self._heard.emit("updating", None, True, None))  # most days there's nothing new, and nobody needs to know
             soon.start()
-            update_downloader(stamp)
+            update_downloader(STAMP)
             soon.cancel()
             self._heard.emit("ready", None, None, None)
             try:
@@ -852,16 +959,20 @@ class Songs(QObject):
                 if not name or kind == "playlist":
                     title, artist, picture = downloader.look_up(kind, code)
                     self._heard.emit("name", thing, (title, artist), None)
+                    name = title
                 self._heard.emit("cover", thing, downloader.get(picture), None)
             except Exception:  # no internet, or a private video: the download itself will say so
                 if not name:
                     self._heard.emit("name", thing, None, None)
+                self._heard.emit("cover", thing, None, None)
 
     def read_playlist(self, playlist):
         try:
             self._heard.emit("playlist", playlist, downloader.playlist(playlist.code), None)
         except downloader.DownloadError as problem:
-            self._heard.emit("no playlist", playlist, problem, None)
+            self._heard.emit("no playlist", playlist, problem, problem.key == "offline" and not downloader.online())
+        except ImportError as error:  # a file of the downloader is gone
+            self._heard.emit("no playlist", playlist, downloader.DownloadError("part", str(error)), None)
         except Exception as error:
             self._heard.emit("no playlist", playlist, downloader.DownloadError("no list", str(error)), None)
 
@@ -886,6 +997,8 @@ class Songs(QObject):
             tell("later", (problem, took, problem.key == "offline" and downloader.online()))
         except downloader.DownloadError as problem:
             tell("failed", problem)
+        except ImportError as error:  # a file of the downloader is gone
+            tell("failed", downloader.DownloadError("part", str(error)))
         except Exception as error:
             tell("failed", downloader.DownloadError("odd", f"{type(error).__name__}: {error}"))
 
@@ -904,6 +1017,11 @@ def parts(version):
 def folder_name(folder):
     """Music, or E:\\ for a whole drive."""
     return Path(folder).name or str(folder)
+
+
+def where(folder):
+    """For a folder that can't be found: E:\\Mixtapes says more than Mixtapes. Only the name if that gets too long."""
+    return cut(str(folder) if len(str(folder)) <= 50 else folder_name(folder), 50)
 
 
 def write(file, what):
@@ -928,7 +1046,7 @@ def update_downloader(stamp):
     try:
         done = subprocess.run(
             [find_uv(), "pip", "install", "-q", "-U", "--no-cache", "--python", sys.executable, "yt-dlp[default]"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         ).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -936,6 +1054,6 @@ def update_downloader(stamp):
     try:
         stamp.touch()
         if not done:
-            os.utime(stamp, (time.time() - 82800,) * 2)
+            os.utime(stamp, (time.time() - 25200,) * 2)
     except OSError:
         pass

@@ -25,9 +25,19 @@ libraries() {
     names=$(missing)
     if [ -n "$names" ] && [ "${XDG_SESSION_TYPE:-}" != wayland ]; then
         echo "The window may not open yet: this system is missing" $names
-        command -v apt-get >/dev/null && echo "This gets them: sudo apt install $(for name in $names; do package "$name"; done | tr '\n' ' ')"
+        if command -v apt-get >/dev/null; then
+            echo "This gets them: sudo apt install $(for name in $names; do package "$name"; done | tr '\n' ' ')"
+        else
+            echo "Install those with your system's package manager, then open Tapelift."
+        fi
     fi
     return 0
+}
+
+ended() {
+    code=$?
+    rm -rf "$tmp"
+    [ "$code" = 0 ] || echo "That didn't work. Check your internet, then paste the line again." >&2
 }
 
 main() {
@@ -49,7 +59,7 @@ main() {
         *) get() { curl -fsSL "$1" -o "$2"; } ;;
     esac
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    trap ended EXIT
     mkdir -p "$base/app"
 
     if [ "$version" = tags/v1.0 ]; then
@@ -64,7 +74,6 @@ main() {
         tar -xzf "$tmp/app.tar.gz" -C "$tmp"
         source=$(echo "$tmp"/tapelift-*)
     fi
-    cp -R "$source"/*.py "$source/app.pyw" "$source/requirements.txt" "$source/assets" "$base/app/"
 
     echo "Getting the parts it needs (a few minutes on slow internet)..."
     if [ ! -x "$base/uv/uv" ]; then
@@ -73,8 +82,9 @@ main() {
     fi
     export UV_PYTHON_INSTALL_DIR="$base/python"
     python="$base/venv/bin/python"
-    "$base/uv/uv" venv -q --no-config --allow-existing --managed-python --python 3.13 "$base/venv"
-    "$base/uv/uv" pip install -q --no-config --no-cache -U --python "$python" -r "$base/app/requirements.txt"
+    "$base/uv/uv" venv -q --no-config --no-cache --allow-existing --managed-python --python 3.13 "$base/venv"
+    "$base/uv/uv" pip install -q --no-config --no-cache -U --reinstall --python "$python" -r "$source/requirements.txt"  # all of it, so installing again also repairs
+    cp -R "$source"/*.py "$source/app.pyw" "$source/requirements.txt" "$source/assets" "$base/app/"  # last, so an older Tapelift still works when the internet drops before this
     touch "$base/venv/last-update"  # everything is new, so the first song doesn't have to wait for an update
 
     if [ "$system" = Darwin ]; then
@@ -115,6 +125,9 @@ Keywords=YouTube;MP3;music;download;
 StartupWMClass=Tapelift
 DESKTOP
         echo 'Done. Open "Tapelift" from your apps menu.'
+    fi
+    if pgrep -f "$base/app/app.pyw" >/dev/null 2>&1; then
+        echo 'Tapelift is still open, and that is the old one. Close it first.'
     fi
 }
 

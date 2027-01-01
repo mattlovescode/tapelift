@@ -2,8 +2,10 @@
 import ctypes
 import getpass
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -42,7 +44,7 @@ class OnlyOne:
         if WINDOWS:
             ctypes.windll.user32.AllowSetForegroundWindow(-1)  # the person started this one, so only this one may bring a window forward
         socket.write(os.environ.get("XDG_ACTIVATION_TOKEN", "").encode() + b"\n")  # the same thing on Wayland
-        socket.waitForBytesWritten(300)
+        socket.waitForBytesWritten(3000)  # the first window can be busy, and on Windows it only hears this while this one is still here
         socket.disconnectFromServer()
         return True
 
@@ -60,12 +62,26 @@ class OnlyOne:
 
 
 # ---------- songs are files ----------
+no_player = lambda: None  # called, maybe from another thread, when nothing here plays an MP3. songs.py says so in the window
+
+
 def play(path):
     """Opens a song in the person's own music player."""
     if WINDOWS:
-        os.startfile(path)
-    else:
-        subprocess.Popen(["open" if MAC else "xdg-open", str(path)], stderr=subprocess.DEVNULL)
+        try:
+            return os.startfile(path)
+        except OSError:
+            return no_player()
+
+    def go():
+        began = time.monotonic()
+        try:
+            code = subprocess.run(["open" if MAC else "xdg-open", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        except OSError:  # no xdg-open
+            code = 3
+        if code in (1, 3, 4) and time.monotonic() - began < 5:  # small desktops wait for the player to end: a later code is the player's own
+            no_player()
+    threading.Thread(target=go, daemon=True).start()
 
 
 def show(path):
@@ -74,12 +90,29 @@ def show(path):
         subprocess.Popen(f'explorer /select,"{path}"') if path.is_file() else os.startfile(path)
     elif MAC:
         subprocess.Popen(["open", "-R", str(path)] if path.is_file() else ["open", str(path)])
-    elif path.is_file() and subprocess.run(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "--print-reply", "/org/freedesktop/FileManager1",
-                                            "org.freedesktop.FileManager1.ShowItems", f"array:string:{QUrl.fromLocalFile(str(path)).toString(QUrl.ComponentFormattingOption.FullyEncoded)}", "string:"],
-                                           capture_output=True, timeout=5).returncode == 0:
-        pass
     else:
-        subprocess.Popen(["xdg-open", str(path.parent if path.is_file() else path)], stderr=subprocess.DEVNULL)
+        threading.Thread(target=show_on_linux, args=(path,), daemon=True).start()  # a file manager can take its time
+
+
+def show_on_linux(path):
+    """Asks the file manager to select the song. If that doesn't work, its folder just opens."""
+    folder = path
+    if path.is_file():
+        folder, address = path.parent, encoded(path).replace(",", "%2C")  # dbus-send makes two files of one with a comma
+        try:
+            if subprocess.run(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "--print-reply", "/org/freedesktop/FileManager1",
+                               "org.freedesktop.FileManager1.ShowItems", f"array:string:{address}", "string:"], capture_output=True).returncode == 0:
+                return
+        except OSError:  # no dbus-send here
+            pass
+    try:
+        subprocess.run(["xdg-open", str(folder)], capture_output=True)
+    except OSError:
+        pass
+
+
+def encoded(path):
+    return QUrl.fromLocalFile(str(path)).toString(QUrl.ComponentFormattingOption.FullyEncoded)
 
 
 def browse(link):
@@ -99,7 +132,11 @@ def as_file(*paths):
 
 
 def copy_file(path):
-    clipboard().setMimeData(as_file(path))
+    data = as_file(path)
+    if not (WINDOWS or MAC):  # the file managers of Mint, Xfce, MATE and Ubuntu 22.04 only paste this
+        for kind in "gnome", "mate":
+            data.setData(f"x-special/{kind}-copied-files", f"copy\n{encoded(path)}".encode())
+    clipboard().setMimeData(data)
 
 
 # ---------- what the person asked their computer for ----------
@@ -155,7 +192,7 @@ def speak(widget, text, now=False):
 
 
 # ---------- while songs are downloading ----------
-awake = None
+awake = None  # on a Mac or Linux the program that does it, or True if there's none
 
 
 def stay_awake(on):
@@ -163,19 +200,22 @@ def stay_awake(on):
     global awake
     if on == bool(awake):
         return
-    try:
-        if WINDOWS:
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
-            awake = on
-        elif on:
-            awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())] if MAC else
-                                     ["systemd-inhibit", "--what=idle:sleep", "--who=Tapelift", "--why=Songs are downloading", "tail", "-f", f"--pid={os.getpid()}", "/dev/null"],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            awake.terminate()
-            awake = None
-    except OSError:
+    if WINDOWS:
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
         awake = on
+    elif on:
+        lock = ["systemd-inhibit", "--what=idle:sleep", "--who=Tapelift", "--why=Songs are downloading"]
+        if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() and shutil.which("gnome-session-inhibit"):  # GNOME doesn't look at systemd's locks
+            lock = ["gnome-session-inhibit", "--app-id", "tapelift", "--reason", "Songs are downloading", "--inhibit", "suspend"]
+        try:
+            awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())] if MAC else [*lock, "tail", "-f", f"--pid={os.getpid()}", "/dev/null"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:  # a Linux without systemd
+            awake = True
+    else:
+        if awake is not True:
+            awake.terminate()
+        awake = None
 
 
 def guid(text):
