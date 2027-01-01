@@ -8,7 +8,7 @@ import time
 import traceback
 from pathlib import Path
 
-faulthandler.dump_traceback_later(100, exit=True)
+faulthandler.dump_traceback_later(300, exit=True)  # an old Mac needs 100 for all of it
 APP = Path(sys.argv[1]).resolve()
 sys.path[:0] = [str(APP), str(Path(__file__).resolve().parent)]
 

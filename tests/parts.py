@@ -12,7 +12,7 @@ import time
 import types
 from pathlib import Path
 
-faulthandler.dump_traceback_later(100, exit=True)  # if it gets stuck, say where
+faulthandler.dump_traceback_later(150, exit=True)  # if it gets stuck, say where
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 
 import deno

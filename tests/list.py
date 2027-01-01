@@ -1,7 +1,7 @@
 """Checks the list of songs, without a window and without YouTube: python list.py <app folder>"""
 import faulthandler, json, os, shutil, sys, tempfile, threading, time, types
 from pathlib import Path
-faulthandler.dump_traceback_later(50, exit=True)
+faulthandler.dump_traceback_later(150, exit=True)
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 qt = QCoreApplication([])

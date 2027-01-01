@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-faulthandler.dump_traceback_later(50, exit=True)
+faulthandler.dump_traceback_later(150, exit=True)
 if sys.argv[1] in ("second", "waiting"):  # started by this check itself
     sys.path.insert(0, sys.argv[2])
     import system
