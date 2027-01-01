@@ -1189,7 +1189,7 @@ class Window(look.DropIn, QWidget):
         if not text and offer:  # the picture and the name of a copied link are on the line. Of last time's songs there's only how many they are
             text = offer.says if offer.vid else offer.name
         elif not text:
-            text = "A song or a whole playlist" if songs.songs or songs.lists else f"On YouTube, press Share, then Copy. Then {'come back' if system.may_look() else 'press Paste'} here."
+            text = "A song or a whole playlist" if songs.songs or songs.lists else f"On YouTube, press Share, then Copy. Then {'press Paste' if songs.used or not system.may_look() else 'come back'} here."  # a link they said no to isn't offered again
         self.note = note
         words = note.action if note.do != songs.open_folder else ""  # that button is there already
         self.turn(self.action, (note.text, words) if words else None, words)

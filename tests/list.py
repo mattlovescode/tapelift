@@ -315,7 +315,7 @@ s.look_at_clipboard(link(1))
 assert s.offer.cover, "the same link again doesn't start over"
 s.turn_down()
 s.look_at_clipboard(link(1))
-assert not s.offer
+assert not s.offer and s.shown.text == "OK. If you want it after all, press Paste.", "a no by accident"
 s.look_at_clipboard("https://www.youtube.com/playlist?list=PLxxxx1")
 assert s.offer.kind == "playlist"
 s.look_at_clipboard("my password")
@@ -584,6 +584,18 @@ again.paste(link(1))
 again.leave()
 assert len(json.loads((settings.parent / "unfinished.json").read_text("utf-8"))) == 2, "no doubles"
 again.turn_down(), again.cancel_all(), again.leave()
+
+# one that a school doesn't let through: trying again is no use there, but at home it can work
+s = make(settings)
+answers[v(1)] = "network"
+go(1)
+s.paste(link(1))
+until(lambda: s.ends)
+assert s.actions(s.songs[0])[0][0] == "remove" and s.failed() == ([], [])
+s.leave()
+again = make(settings)
+assert [x[0] for x in again.offer.left] == [v(1)]
+again.turn_down(), again.leave()
 
 # so is a playlist that wasn't read yet, alone or with songs
 for links, says, yes, called in ((link(1) + " https://www.youtube.com/playlist?list=PLxxxx1", "1 song and a playlist", "Finish them", "Name 01 and Name x1"), ("https://www.youtube.com/playlist?list=PLxxxx1", "A playlist", "Finish it", "Name x1")):

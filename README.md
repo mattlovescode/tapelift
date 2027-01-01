@@ -17,12 +17,12 @@
 ## What it does
 
 <table>
-<tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist brings all its songs.</td></tr>
+<tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist brings all its songs, up to 5,000.</td></tr>
 <tr><td><b>Knows what you copied</b></td><td>Copy a link on YouTube and switch to Tapelift. It shows the song, and one click gets it.</td></tr>
 <tr><td><b>Ready to use</b></td><td>Play a finished song with one click, or drag it into a folder, a chat or a video editor.</td></tr>
 <tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song that's already in the folder isn't downloaded again.</td></tr>
 <tr><td><b>Keeps going</b></td><td>No internet for a while? It waits and goes on. Closed it halfway? Next time it offers to finish.</td></tr>
-<tr><td><b>Fits your computer</b></td><td>Light or dark, bigger text, more contrast, less motion: it does what your computer does. Everything works with the keyboard too.</td></tr>
+<tr><td><b>Fits your computer</b></td><td>Light or dark, more contrast, less motion: it does what your computer does. On Windows and Linux bigger text too. And everything works with the keyboard.</td></tr>
 <tr><td><b>Stays working</b></td><td>YouTube changes often, so the downloader updates itself once a day.</td></tr>
 </table>
 
@@ -30,8 +30,10 @@
 
 ### Windows
 
-1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back, choose **Keep**. In Edge that's behind the three dots beside the file, and if it asks again, **Keep anyway** is behind the arrow beside **Delete**.
-2. If Windows says it protected your PC, press **More info**, then **Run anyway**. Both say that about new apps that didn't pay for a certificate.
+1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back:
+   - **Chrome:** press the arrow beside the file, then **Download suspicious file**.
+   - **Edge:** press the three dots beside the file, then **Keep**. If it asks again, **Keep anyway** is behind **Show more** or the arrow beside **Delete**.
+2. If Windows says it protected your PC, press **More info**, then **Run anyway**. Browsers and Windows say that about new apps that didn't pay for a certificate. If it's **Smart App Control** that blocks it, there's no such button, and Tapelift can't be installed while that's on.
 3. Press **Install**. It gets everything it needs by itself, about 180 MB, then Tapelift is on your desktop.
 
 <details>
@@ -71,7 +73,7 @@ It doesn't ask for admin rights, and you don't need anything else first. Only on
 
 ## Good to know
 
-- A link to one song inside a playlist gets just that song. Tapelift then offers the whole playlist too.
+- A link to one song inside a playlist gets just that song. Tapelift then offers the whole playlist too. A Mix that YouTube puts together for you gets just the song you opened.
 - Private, age-restricted and live videos don't work.
 - When there's a new Tapelift, it says so. Get it the same way as the first time, your settings stay.
 - Only download music you have the right to.
@@ -81,9 +83,9 @@ It doesn't ask for admin rights, and you don't need anything else first. Only on
 
 <br>If you used the Windows download, remove it like any other app, in Settings under Apps. Otherwise delete the shortcut and this folder:
 
-- **Windows:** `%LOCALAPPDATA%\tapelift`
-- **Mac:** `~/Library/Application Support/tapelift` (the app itself is in `~/Applications`)
-- **Linux:** `~/.local/share/tapelift` (the shortcut is `~/.local/share/applications/tapelift.desktop`)
+- **Windows:** paste `%LOCALAPPDATA%` into the address bar of a folder window. The folder is `tapelift` in there.
+- **Mac:** in Finder choose **Go**, then **Go to Folder**, and paste `~/Library/Application Support`. The folder is `tapelift` in there. The app itself is in `~/Applications`, you get there the same way.
+- **Linux:** `~/.local/share/tapelift`. The shortcut is `~/.local/share/applications/tapelift.desktop`.
 
 Your songs stay where they are.
 

@@ -127,7 +127,11 @@ def few(s):
 def links():
     """Pasted, typed, offered, and wrong."""
     w, s = opened()
-    assert w.windowTitle() == "Tapelift" and has_keyboard(w) is w.box
+    assert w.windowTitle() == "Tapelift" and has_keyboard(w) is w.box and w.says.text.endswith("Then come back here.")
+    board.setText(link(2)), w.look_at_clipboard(), wait(600), w.no.click()
+    assert w.says.text == "OK. If you want it after all, press Paste."
+    s.forget_answer()
+    assert w.says.text.endswith("Then press Paste here."), "coming back with that link does nothing"
     board.setText(link(3)), press(w, K.Key_V, CTRL)
     assert len(s.songs) == 1 and not w.box.text()
     w.paste("https://vimeo.com/1")

@@ -67,6 +67,7 @@ TEXTS = {
     "age": "This video is age restricted. Look for another version.",
     "members": "Only for channel members. Look for another version.",
     "country": "Blocked in your country. Look for another version.",
+    "network": "This network blocks this video. Look for another version.",
     "soon": "This video isn't out yet. Try again when it is.",
     "live": "This is a live stream. Try again when it's over.",
     "locked": "This video is copy protected. Look for another version.",
@@ -85,10 +86,10 @@ TEXTS = {
     "part": "A part of Tapelift is missing. Close and reopen it, or install it again.",
     "odd": "Something went wrong. Try again.",
 }
-HOPELESS = {"private", "age", "members", "country", "locked", "premium", "paid", "account", "gone"}  # trying again gives the same answer
+HOPELESS = {"private", "age", "members", "country", "network", "locked", "premium", "paid", "account", "gone"}  # trying again gives the same answer
 FOLDER = {"no folder", "no access", "full"}  # another folder can help
 WAITS = {"offline": 10, "break": 600}  # these pass by themselves, so it's worth trying again after this many seconds
-PASSING = FOLDER | {"break", "blocked", "clock", "refused", "changed", "part", "stuck", "soon", "live"}  # another day, another network or another folder can help: these songs are offered again next time
+PASSING = FOLDER | {"break", "blocked", "network", "clock", "refused", "changed", "part", "stuck", "soon", "live"}  # another day, another network or another folder can help: these songs are offered again next time
 
 
 class DownloadError(Exception):
@@ -235,7 +236,7 @@ def already_saved(folder, name, vid):
 # What yt-dlp says, and which problem that is. The first one that fits counts.
 MEANINGS = (
     (r"certificate (?:is not yet valid|has expired)", "clock"),
-    (r"certificate|administrator|winerror 10013|wrong.version.number|tunnel connection failed|expecting value in '<", "blocked"),
+    (r"certificate|winerror 10013|wrong.version.number|tunnel connection failed|expecting value in '<", "blocked"),
     (r"getaddrinfo|failed to (?:resolve|establish)|timed out|connection (?:refused|reset|aborted|broken)|connectionreset|forcibly closed|unreachable|unable to connect to proxy|eof occurred|more expected", "offline"),
     (r"not a bot|http error (?:429|503)|too many requests|rate.limited|captcha", "break"),
     (r"\[ssl|proxyerror", "blocked"),
@@ -245,6 +246,7 @@ MEANINGS = (
     (r"confirm your age|age.restricted|inappropriate", "age"),
     (r"members.only|join this channel", "members"),
     (r"in your country|in your location|from your location", "country"),
+    (r"video is restricted|restricted mode|administrator", "network"),  # a school lets YouTube through, but not every video
     (r"premieres in|(?:premiere|live event) will begin|live event has ended|processing this video", "soon"),
     (r"drm protected", "locked"),
     (r"premium", "premium"),

@@ -328,6 +328,8 @@ class Songs(QObject):
                 lists = sum(len(x) == 2 for x in offer.left)
                 self.say(f"Forgot {what(len(offer.left) - lists, lists, False)}.", action="Undo", do=undo)
                 self.look_at_clipboard(self.copied)
+            elif not self.songs and not self.lists:
+                self.say(f"OK. If you want {'it' if len(offer.links) == 1 else 'them'} after all, press Paste.")
 
     # ---------- the list ----------
     def add(self, songs, turn=0):
