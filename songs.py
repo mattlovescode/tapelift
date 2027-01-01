@@ -1017,7 +1017,7 @@ class Songs(QObject):
             self.show_line()
 
     def hear_playlist(self, kind, playlist, value, go):
-        if playlist not in self.lists or go != playlist.go:  # cancelled while it was being read, or from an earlier go
+        if playlist not in self.lists or not playlist.reading or kind == "no playlist" and go != playlist.go:  # cancelled, here already, or an earlier go that gave up
             return
         playlist.waits = False
         value, away = value if kind == "no playlist" else (value, False)

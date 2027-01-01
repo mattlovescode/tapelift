@@ -129,7 +129,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert get(["ERROR: Postprocessing: Conversion failed!"], folder)[0] == folder / "A song.mp3" and not Pretend.asked["writethumbnail"], "where the picture should be there's some filter's own page: the song goes without"
     (Path(tmp) / "a file").write_text("x")
     assert get([], Path(tmp) / "a file" / "x") in d.FOLDER and Pretend.goes == 0, "looks at the folder before it downloads anything"
-    d.time = real_time
 
     # a song that comes in pieces, with the real yt-dlp and a small server in here
     pieces, place = Path(tmp) / "pieces", Path(tmp) / "temp"
@@ -137,10 +136,17 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=12", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", str(pieces / "a.m3u8")], check=True)
 
     class Site(http.server.SimpleHTTPRequestHandler):
-        lost = None
+        says = []  # what it says when it's asked for the fourth piece, again and again. 0: it hangs up
         def __init__(self, *a): super().__init__(*a, directory=pieces)
         def log_message(self, *a): pass
-        def do_GET(self): self.send_error(404) if self.path == Site.lost else super().do_GET()
+
+        def do_GET(self):
+            if self.path != "/a3.ts" or not Site.says:
+                super().do_GET()
+            elif (answer := Site.says.pop(0)):
+                self.send_error(answer)
+            else:
+                self.close_connection = True
 
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
@@ -152,20 +158,24 @@ with tempfile.TemporaryDirectory() as tmp:
 
     yt_dlp.YoutubeDL, tempfile.tempdir = InPieces, str(place)
     assert MP3(d.download("aaaaaaaaaab", folder)[0]).info.length > 11.5
-    Site.lost = "/a3.ts"
+    Site.says = [0] * 9
     try:
         d.download("aaaaaaaaaac", folder)
         raise AssertionError("it was saved with a hole in it")
-    except d.DownloadError as problem:
-        print("one piece can't be had:", problem.key, "-", problem.raw)
-    Site.lost, half = None, threading.Event()
+    except d.Later as problem:
+        assert problem.key == "offline", problem.raw
+    Site.says = [403] * 8  # twice four times, and then it has it
+    assert MP3(d.download("aaaaaaaaaae", folder)[0]).info.length > 11.5 and not Site.says
+    Site.says = [404] * 99  # YouTube itself doesn't have this piece any more: better without it than never
+    assert 8 < MP3(d.download("aaaaaaaaaaf", folder)[0]).info.length < 11.5 and len(Site.says) == 99 - 12
+    Site.says, half = [], threading.Event()
     try:
         d.download("aaaaaaaaaad", folder, lambda kind, value: kind == "downloading" and value > 0.4 and half.set(), half.is_set)
         raise AssertionError("it should have stopped")
     except d.Cancelled:
         pass
-    assert not list(place.iterdir()) and len(list(folder.glob("In pieces*"))) == 1, f"nothing is left behind: {[*place.rglob('*')]}"
-    yt_dlp.YoutubeDL, tempfile.tempdir = theirs, None
+    assert not list(place.iterdir()) and len(list(folder.glob("In pieces*"))) == 3, f"nothing is left behind: {[*place.rglob('*')]}"
+    yt_dlp.YoutubeDL, tempfile.tempdir, d.time = theirs, None, real_time
 
     if os.name == "nt":  # an antivirus looks into the new file for a moment
         held = open(mp3, "rb")

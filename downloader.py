@@ -455,11 +455,12 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
                 problem = the_cause(error, log)
                 if problem.key == "unmade" and shutil.disk_usage(tmp).free < 50_000_000:
                     problem = DownloadError("full", problem.raw)
-                elif "Postprocessing" in problem.raw and options["writethumbnail"] and go < 2:  # a filter can send a web page where the picture should be: then the song goes without one
+                elif problem.key in ("unmade", "odd") and "Postprocessing" in problem.raw and options["writethumbnail"] and go < 2:  # a filter can send a web page where the picture should be: then the song goes without one
                     options["writethumbnail"], options["postprocessors"] = False, options["postprocessors"][:2]
                     continue
-                if "unable to download video data: http error 403" not in problem.raw.lower() or go == 2:
+                if not re.search(r"(?:video data|got error): http error 40[34]", problem.raw, re.I) or go == 2:
                     raise problem from error
+                options["skip_unavailable_fragments"] = go == 1 and "404" in problem.raw  # not even YouTube has that piece any more
                 time.sleep(go + 1)  # YouTube refuses the music itself now and then, and a new go mostly works
                 check()
 

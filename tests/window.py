@@ -595,7 +595,7 @@ def long_evening():
     one_is_done()
     assert there > 20 * row and bar.value() == there, "dragged somewhere else, it stays there"
     here = s.songs[40]
-    w.focus(here), wait(300)
+    w.focus(here), setattr(w.rows[here].button, "keys", True), wait(300)  # a window that isn't in front doesn't hear about it
     before, late = at(here), fake.make_list(s, name="Late")
     new = [song(s, i, playlist=late) for i in range(100, 130)]
     s.songs[:0] = new
