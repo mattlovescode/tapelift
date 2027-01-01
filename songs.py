@@ -193,13 +193,14 @@ class Songs(QObject):
         self.told = False  # that there's a new Tapelift, to a screen reader
         self.numbers, self.names = itertools.count(1), queue.PriorityQueue()
         self._heard.connect(self.hear, Qt.ConnectionType.QueuedConnection)
-        system.no_player = lambda: self._heard.emit("no player", None, None, None)
+        self.talking, self.writing = threading.RLock(), threading.Lock()  # one of them is telling something, or is writing down what isn't finished
+        system.no_player = lambda: self.report("no player")
         self.folder_look = self.away = None  # a thread that looks if the folder is there, and that folder if it isn't
         self.folder, self.newest = self.saved_folder(), self.kept().get("newest", "")
         self.fade = QTimer(self, singleShot=True, timeout=self.fade_answer)
         self.pause = QTimer(self, interval=10000, timeout=self.look_at_clock)
         self.watch = QTimer(self, interval=2000, timeout=self.look_for_slow)
-        self.save = QTimer(self, singleShot=True, interval=1000, timeout=self.keep_unfinished)
+        self.save = QTimer(self, singleShot=True, interval=1000, timeout=lambda: self.keep_unfinished(False))
         self.offer_unfinished()
         if start:
             for job in self.prepare, self.look, self.look:
@@ -553,7 +554,7 @@ class Songs(QObject):
         if lost != song.lost:
             song.lost = lost
             self.changed.emit(song)
-            if self.batch == [song]:  # "Saved to Music." isn't true any more, or again
+            if song in self.batch and not any(self.failed()):  # "All 5 songs are in Music." isn't true any more, or again. What can still be tried again stays
                 self.result = None
                 self.show_line()
             self.spoken.emit(f"{song.spoken}, {self.says(song)}.", False)
@@ -652,7 +653,7 @@ class Songs(QObject):
     def seen(self):
         """The person is looking at the window."""
         if lost := [s for s in self.songs if s.lost]:  # the stick they're on can be back in. In a thread, because a disk can take its time
-            threading.Thread(target=lambda: [self._heard.emit("back", s, None, None) for s in lost if os.path.exists(s.path)], daemon=True).start()
+            threading.Thread(target=lambda: [self.report("back", s) for s in lost if os.path.exists(s.path)], daemon=True).start()
         if self.unseen:
             self.unseen, self.looked = False, time.monotonic()
             QTimer.singleShot(9000, self, self.show_line)  # then there's room for a new version
@@ -671,7 +672,7 @@ class Songs(QObject):
         try:
             found = json.loads(self.settings.read_text("utf-8"))
             return found if isinstance(found, dict) else {}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
             return {}
 
     def keep(self, **values):
@@ -684,7 +685,7 @@ class Songs(QObject):
         if not isinstance(folder, str) or not folder:
             return downloader.MUSIC
         # in a thread: a network drive can take 20 seconds to say no, and a disk that sleeps 10 to say yes
-        self.folder_look = threading.Thread(target=lambda: os.path.isdir(folder) or self._heard.emit("no folder", Path(folder), None, None), daemon=True)
+        self.folder_look = threading.Thread(target=lambda: os.path.isdir(folder) or self.report("no folder", Path(folder)), daemon=True)
         self.folder_look.start()
         return Path(folder)
 
@@ -719,22 +720,25 @@ class Songs(QObject):
     def unfinished_file(self):
         return self.settings and self.settings.with_name("unfinished.json")
 
-    def keep_unfinished(self):
-        """So a restart, or a PC that turned itself off, doesn't lose a long list. A song is five things in there, and a playlist that wasn't read yet two."""
+    def keep_unfinished(self, now=True):
+        """So a restart, or a PC that turned itself off, doesn't lose a long list. A song is five things in there, and a playlist that wasn't read yet two.
+        In another thread, because a disk can take its time. now: it's written when this returns."""
         file = self.unfinished_file()
         if not file:
             return
         left = [[s.vid, str(s.folder), s.title, s.artist, s.seconds] for s in self.songs if s.busy or s.problem in downloader.PASSING] + [[p.code, p.name] for p in self.lists if p.reading] + [list(s) for s in (self.offer.left if self.offer else ())]
-        left = list({(s[0], s[1]): s for s in left}.values())  # no doubles
-        try:
-            write(file, left) if left else file.unlink(missing_ok=True)
-        except OSError:
-            pass
+        self.left = list({(s[0], s[1]): s for s in left}.values())  # no doubles
+
+        def job():
+            with self.writing:  # whoever comes last writes the newest
+                write(file, self.left)
+        thread = threading.Thread(target=job, daemon=True)
+        thread.start(), now and thread.join()
 
     def offer_unfinished(self):
         try:
-            left = [(str(x[0]), str(x[1])) if len(x) == 2 else (*map(str, x[:4]), x[4]) for x in json.loads(self.unfinished_file().read_text("utf-8"))]
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+            left = [(str(x[0]), str(x[1])) if len(x) == 2 else (*map(str, x[:4]), x[4] if isinstance(x[4], (int, float)) and 0 <= x[4] < 1e9 else None) for x in json.loads(self.unfinished_file().read_text("utf-8"))]
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, RecursionError):
             return
         if left:
             self.offer = mine = Offer("left", "")
@@ -749,6 +753,7 @@ class Songs(QObject):
         for song in self.songs:
             song.cancel.set()
         system.stay_awake(False)
+        self.talking.acquire()  # and never given back: whoever still tells something while all of this is taken down would crash it
 
     # ---------- whose turn it is ----------
     def line_up(self, songs, turn=0):
@@ -849,7 +854,7 @@ class Songs(QObject):
                 self.changed.emit(song)
                 self.counted.emit()
                 if slow and song.step == "starting" and not self.hold:  # some networks swallow everything, and then this takes minutes
-                    threading.Thread(target=lambda: downloader.online() or self._heard.emit("nothing", None, None, None), daemon=True).start()
+                    threading.Thread(target=lambda: downloader.online() or self.report("nothing"), daemon=True).start()
 
     # ---------- what the other threads report ----------
     def hear(self, kind, thing, value, cancel):
@@ -1028,25 +1033,29 @@ class Songs(QObject):
         self.say(text)
         self.count()
 
-    # ---------- other threads: they only talk to the list through _heard ----------
+    # ---------- other threads: they only talk to the list through report() ----------
+    def report(self, kind, thing=None, value=None, cancel=None):
+        with self.talking:
+            self._heard.emit(kind, thing, value, cancel)
+
     def prepare(self):
         downloader.tidy()
         if self.folder_look:
             self.folder_look.join()  # before any song starts
         if not 0 <= time.time() - (os.path.getmtime(STAMP) if os.path.exists(STAMP) else 0) < 28800:  # 8 hours: once a day for whoever opens it at about the same time each day
-            soon = threading.Timer(1.5, lambda: self._heard.emit("updating", None, True, None))  # most days there's nothing new, and nobody needs to know
+            soon = threading.Timer(1.5, lambda: self.report("updating"))  # most days there's nothing new, and nobody needs to know
             soon.start()
             update_downloader(STAMP)
             soon.cancel()
-            self._heard.emit("ready", None, None, None)
+            self.report("ready")
             try:
                 with downloader.ask(NEWEST, "HEAD") as answer:  # it leads to .../releases/tag/v1.2
                     if new := version_in(answer.url):
-                        self._heard.emit("newest", None, new, None)
+                        self.report("newest", None, new)
             except Exception:  # tomorrow is another day
                 pass
         else:
-            self._heard.emit("ready", None, None, None)
+            self.report("ready")
 
     def look(self):
         """Finds the name and the picture of a song, so its row looks right before the download starts."""
@@ -1061,23 +1070,23 @@ class Songs(QObject):
             try:
                 if not name or kind == "playlist":
                     title, artist, picture = downloader.look_up(kind, code)
-                    self._heard.emit("name", thing, (title, artist), None)
+                    self.report("name", thing, (title, artist))
                     name = title
-                self._heard.emit("cover", thing, downloader.get(picture), None)
+                self.report("cover", thing, downloader.get(picture))
             except Exception:  # no internet, or a private video: the download itself will say so
                 if not name:
-                    self._heard.emit("name", thing, None, None)
-                self._heard.emit("cover", thing, None, None)
+                    self.report("name", thing)
+                self.report("cover", thing)
 
     def read_playlist(self, playlist):
         try:
-            self._heard.emit("playlist", playlist, downloader.playlist(playlist.code), None)
+            self.report("playlist", playlist, downloader.playlist(playlist.code))
         except downloader.DownloadError as problem:
-            self._heard.emit("no playlist", playlist, problem, isinstance(problem, downloader.Later) and (problem.key == "break" or not downloader.online()))
+            self.report("no playlist", playlist, problem, isinstance(problem, downloader.Later) and (problem.key == "break" or not downloader.online()))
         except ImportError as error:  # a file of the downloader is gone
-            self._heard.emit("no playlist", playlist, downloader.DownloadError("part", str(error)), None)
+            self.report("no playlist", playlist, downloader.DownloadError("part", str(error)))
         except Exception as error:
-            self._heard.emit("no playlist", playlist, downloader.DownloadError("no list", str(error)), None)
+            self.report("no playlist", playlist, downloader.DownloadError("no list", str(error)))
 
     def fetch(self, song, cancel):
         """One go at one song."""
@@ -1088,7 +1097,7 @@ class Songs(QObject):
                 if time.monotonic() - last[0] < 0.1 and value < 1:
                     return
                 last[0] = time.monotonic()
-            self._heard.emit(kind, song, value, cancel)
+            self.report(kind, song, value, cancel)
 
         began = time.monotonic()
         try:
@@ -1109,7 +1118,7 @@ class Songs(QObject):
         while self.hold is hold:
             time.sleep(4)
             if downloader.online():
-                return self._heard.emit("online", hold, None, None)
+                return self.report("online", hold)
 
 
 def version_in(address):
@@ -1120,7 +1129,7 @@ def version_in(address):
 
 def parts(version):
     """1.10 comes after 1.9."""
-    return [int(n) for n in re.findall(r"\d+", str(version))]
+    return [int(n) for n in re.findall(r"\d{1,9}", str(version))]
 
 
 def folder_name(folder):
@@ -1137,10 +1146,13 @@ def where(folder):
 
 
 def write(file, what):
-    """Never leaves half a file behind."""
+    """Never leaves half a file behind, also when the power goes. With nothing to write there's no file."""
     try:
+        if not what:
+            return file.unlink(missing_ok=True)
         new = file.with_name(file.name + ".new")
-        new.write_text(json.dumps(what), "utf-8")
+        with open(new, "w", encoding="utf-8") as f:
+            f.write(json.dumps(what)), f.flush(), os.fsync(f.fileno())  # or else its name can be on the disk before what's in it
         os.replace(new, file)
     except OSError:
         pass

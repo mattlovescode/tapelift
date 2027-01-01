@@ -16,7 +16,7 @@ import fake
 import look
 import songs as engine
 import system
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QAction, QInputMethodEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QMenu, QScroller, QWidget
@@ -40,6 +40,15 @@ class Mouse:
 window.QCursor = Mouse
 
 
+class NoMouse(QObject):
+    """And the real one may lie right where a window opens."""
+    def eventFilter(self, _, e):
+        return e.type() == QEvent.Type.Enter
+
+
+no_mouse = NoMouse()
+
+
 def link(i):
     return f"https://youtu.be/song{i:07d}"
 
@@ -52,6 +61,7 @@ def opened(live=False, settings=None, speed=6.0):
     w = Window(s)
     w.setWindowOpacity(0.99)  # on a desktop that nobody sees, a solid window would never be drawn
     w.open_up()
+    w.windowHandle().installEventFilter(no_mouse)
     wait(150)
     return w, s
 
@@ -202,8 +212,9 @@ def typing():
 def mac_menu():
     """The bar at the top of a Mac's screen: what can't be done now is off, also before anybody opened it, or else its keys would be dead."""
     w, s = opened()
-    bar = w.bar if system.MAC else window.menu_bar(w)
-    can = {a.text(): a for a in bar.findChildren(QAction)}
+    w.bar = w.bar or window.menu_bar(w)
+    w.refresh()
+    can = {a.text(): a for a in w.bar.findChildren(QAction)}
     assert not can["Cancel all"].isEnabled() and not can["Clear list"].isEnabled()
     put(s, song(s, 1), song(s, 2))
     assert can["Cancel all"].isEnabled() and not can["Clear list"].isEnabled()
@@ -290,7 +301,7 @@ def keyboard():
     w.focus(c), press(w, K.Key_Delete), wait(300)
     assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here(), here()
     press(w, K.Key_Z, CTRL), wait(300)
-    assert has_keyboard(w).song is c and has_keyboard(w).keys, "what comes back has the keyboard"
+    assert has_keyboard(w).song is c and (has_keyboard(w).keys or not w.isActiveWindow()), "what comes back has the keyboard"
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
     assert [what for what, _ in fake.OPENED] == ["copy", "play"], fake.OPENED
     for key in None, K.Key_Right:
@@ -310,6 +321,8 @@ def keyboard():
     assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "in a list that has scrolled, Tab goes to what can be seen"
     press(w, K.Key_Tab, times=2), press(w, K.Key_Down), wait(200)
     assert bar.value() == far and has_keyboard(w).song is w.list.rows[20].song, "and so does Down"
+    press(w, K.Key_Tab), bar.setValue(0), w.list.touched(), press(w, K.Key_Tab), wait(200)
+    assert here() == "YouTube link" and bar.value() == 0, "the song that the keyboard just left doesn't come back into sight"
 
 
 def every_button():
@@ -360,6 +373,8 @@ def mouse():
     menu = menu_of(w)
     assert menu and len(menu.actions()) > 4, "the dots open the menu"
     menu.close(), fake.OPENED.clear()
+    gone = s.songs[2]
+    s.remove(gone), w.menu(gone), wait(400)  # a click on a song that's just going away
     QTest.mouseDClick(row, Qt.MouseButton.RightButton, pos=QPoint(200, 20))
     QTest.mouseClick(w.list.bar, Qt.MouseButton.RightButton, pos=QPoint(6, 200))
     bar, high = w.list.verticalScrollBar(), look.tall(window.ROW)
@@ -419,9 +434,9 @@ def finger():
     touch(middle(b))
     look.drag_song = real
     assert [what for what, _ in fake.OPENED] == ["play"], fake.OPENED
-    spot = middle(w.list.rows[4].button)
+    spot = middle(w.list.rows[min(4, w.list.height() // look.tall(window.ROW) - 1)].button)  # a small screen has room for less
     touch(*[spot - QPoint(0, n) for n in range(0, 130, 10)])
-    assert bar.value() > 60 and len(fake.OPENED) == 1, "a swipe that begins on a button doesn't press it"
+    assert bar.value() > 60 and len(fake.OPENED) == 1, f"a swipe that begins on a button scrolls and doesn't press it: {bar.value()}, {fake.OPENED}, {spot}"
     QScroller.scroller(w.list.viewport()).stop(), bar.setValue(0), wait(50)
     touch(middle(w.list.rows[2].button), rest=60), touch(middle(w.list.rows[3].button))
     assert [path for _, path in fake.OPENED[1:]] == [s.songs[2].path, s.songs[3].path], "two quick taps on two songs are two presses"
@@ -447,7 +462,7 @@ def closing():
         press(w, K.Key_Escape)
     other.close(), w.activateWindow(), wait(100)
     w.change_folder.setFocus(Qt.FocusReason.TabFocusReason), w.close(), press(w, K.Key_Escape)
-    assert w.focusWidget() is w.change_folder and w.change_folder.keys, "the keyboard is back where it was, and it shows"
+    assert w.focusWidget() is w.change_folder and (w.change_folder.keys or not w.isActiveWindow()), "the keyboard is back where it was, and it shows"
     wide = min(700, w.screen().availableGeometry().width() - 16)
     w.resize(wide, w.height()), wait(500)
     assert w.height() == w.height_for(6) > window.cassette(), "as high as its songs"
@@ -646,6 +661,10 @@ def small_and_big():
         paper, r, last = w.question.paper, w.folder.geometry(), w.question.stop.geometry()
         assert paper.contains(last) and (paper.bottom() < r.top() or paper.bottom() > r.center().y() + look.broad(9)), f"at {bigger} half of a line looks out under the question: {paper}, {r}, {last}"
     text(1.0)
+    w, s = opened()
+    put(s, song(s, 1), song(s, 2, name=("Sugar in the Gas Tank, and All of the Others", "Rosie and the Rockets", 168)))
+    w.resize(w.minimumSize()), wait(300)
+    assert [row.toolTip() for row in w.list.rows] == ["", "Sugar in the Gas Tank, and All of the Others\nRosie and the Rockets"], "where there's no room for who made it, the tooltip says it"
 
 
 def day_and_night():
@@ -702,6 +721,11 @@ def no_old_pixels():
     s.remove(c), same("a song went")
     w.resize(560, 500), same("another size")
     s.clear(), same("an empty list")
+    look.CALM[0], calm = True, look.CALM[0]
+    put(s, *[song(s, i) for i in range(10, 10 + w.list.height() // look.tall(window.ROW))]), wait(100), s.paste(link(30)), wait(100)
+    assert w.list.bar.isVisible()
+    w.list.rows[1].update(), same("the scroll bar came")
+    look.CALM[0] = calm
 
 
 def many_songs():

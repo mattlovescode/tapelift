@@ -371,6 +371,20 @@ assert s.songs[0].folder == tmp, "songs from last time go where it says that son
 s.cancel_all(), s.leave()
 settings.write_text("broken", "utf-8")
 assert make(settings).folder == tmp
+for text in "[" * 100000, '{"newest": "%s", "window": 5}' % ("9" * 5000):
+    settings.write_text(text, "utf-8"), (settings.parent / "unfinished.json").write_text('[["abc", "x", "A", "B", "long"], ["abd", "x", "A", "B", 1e999], ["abe", "x", "A", "B", 61]]', "utf-8")
+    s = make(settings)
+    s.show_line()
+    assert [x[4] for x in s.offer.left] == [None, None, 61], "whatever is in there, it opens"
+(settings.parent / "unfinished.json").unlink()
+s = make(settings)
+s.paste(link(1) + " " + link(2)), s.keep_unfinished(False), s.cancel_all(), s.keep_unfinished()
+wait(50)
+assert not (settings.parent / "unfinished.json").exists(), "whoever writes last writes the newest"
+s.leave()
+late = threading.Thread(target=s.report, args=("nothing",), daemon=True)
+late.start(), late.join(.2)
+assert late.is_alive(), "nobody tells anything any more once the window is closed: that could crash it"
 wait(50)
 assert [engine.folder_name(f) for f in (tmp, tmp / "x", tmp / "stick" / tmp.name)] == [tmp.name, "x", str(Path("stick", tmp.name))], "another folder with the name of the usual one says where it is"
 s = make()

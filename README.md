@@ -67,7 +67,7 @@ If it stops with an error, check your internet and paste the line again.
 
 It needs macOS 12 or newer, or a Linux from 2020 or newer. On something older you get version 1.0. It gets songs and playlists too, in a plainer window.
 
-You don't need anything else first, and it doesn't ask for admin rights.
+It doesn't ask for admin rights, and you don't need anything else first. Only on a few Linux desktops it names some small libraries to install.
 
 ## Good to know
 

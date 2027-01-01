@@ -47,7 +47,7 @@ jobs:
           QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x1024x24" "$base/venv/bin/python" tests/check.py "$base/app"
           echo "--- Wayland"
           export XDG_RUNTIME_DIR=$(mktemp -d)
-          weston --backend=headless-backend.so --socket=way --idle-time=0 >weston.log 2>&1 &
+          weston --backend=headless-backend.so --width=1280 --height=1024 --socket=way --idle-time=0 >weston.log 2>&1 &
           sleep 2
           WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"
       - uses: actions/upload-artifact@v4
@@ -68,7 +68,7 @@ jobs:
           base="$HOME/.local/share/tapelift"
           desktop-file-validate "$HOME/.local/share/applications/tapelift.desktop"
           export XDG_RUNTIME_DIR=$(mktemp -d)
-          weston --backend=headless-backend.so --socket=way --idle-time=0 >weston.log 2>&1 &
+          weston --backend=headless-backend.so --width=1280 --height=1024 --socket=way --idle-time=0 >weston.log 2>&1 &
           sleep 2
           echo "--- Wayland"
           WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"

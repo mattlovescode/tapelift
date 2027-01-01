@@ -122,6 +122,8 @@ class Line(look.LinkBox):
             lines = [(line, big, 700, C["ink"], tall(24 if big == 20 else 20)) for line in lines]
             if len(lines) == 1 and offer.artist:
                 lines.append((offer.artist, 13, 500, C["faded"], tall(20)))
+            else:
+                cut |= bool(offer.artist)
             stack(p, r, lines)
         else:
             look.no_name(p, r.adjusted(0, 0, 0, -tall(20)), 15, C["ink"]), look.no_name(p, QRectF(r.x(), r.center().y(), tall(80), tall(20)), 12, C["ink"])
@@ -310,7 +312,7 @@ class Row(QWidget):
         self.slide = self.fade = None  # how far it is, and how it lights up: made when they're needed
         self.button, self.more = SongButton(self, self.act), SongButton(self, lambda: window.menu(song, self.more))
         self.more.setToolTip("More"), self.more.setAccessibleDescription(" "), self.setAccessibleDescription(" ")  # blank: a screen reader gets everything from the button, and once
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent), self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # and not that it's opaque: then Qt paints a row that just moved over the scroll bar
         self.resize(window.list.width(), tall(ROW))
         self.news()
 
@@ -396,8 +398,8 @@ class Row(QWidget):
         if song.name:
             stack(p, name, [(line, 15, 600, ink, one) for line in names])
             used = wide_of(names[-1], 15, 600) + look.broad(8)  # who made it stands behind it, if there's room
-            if song.artist and r.width() - used > tall(56):
-                cut |= look.one_line(p, QRectF(r.x() + used, name.bottom() - one, r.width() - used, one), song.artist, look.font(15), C["faded"])
+            if song.artist:
+                cut |= r.width() - used <= tall(56) or look.one_line(p, QRectF(r.x() + used, name.bottom() - one, r.width() - used, one), song.artist, look.font(15), C["faded"])
         else:
             look.no_name(p, name, 15, C["ink"])
         line = QRectF(r.x(), name.bottom(), r.width(), two * len(below))
@@ -495,6 +497,11 @@ class List(QScrollArea):
     @property
     def moving(self):
         return self.slide.state() == look.Slide.State.Running
+
+    @property
+    def aim(self):
+        """Where it's scrolled to, or will be in a moment."""
+        return self.roll.aim if self.roll.state() == look.Slide.State.Running else self.verticalScrollBar().value()
 
     # ---------- songs come and go ----------
     def held(self):
@@ -670,7 +677,7 @@ class List(QScrollArea):
 
     def touched(self):
         """The person moves through the list: from now on it stays where they left it, unless they left it where the work is."""
-        y, top = self.first("working"), self.roll.aim if self.roll.state() == look.Slide.State.Running else self.verticalScrollBar().value()
+        y, top = self.first("working"), self.aim
         self.hands_off, self.missed = time.monotonic(), False
         self.follow = y is not None and top <= y < top + self.height() and len(self.rows) * tall(ROW) > self.height()
 
@@ -696,19 +703,22 @@ class List(QScrollArea):
 
     def sight(self, i, view):
         """Where to scroll to so that song number i can be seen: nowhere, if it can be already."""
-        y, top, high = i * tall(ROW), self.verticalScrollBar().value(), tall(ROW)
+        y, top, high = i * tall(ROW), self.aim, tall(ROW)
         return top if top <= y <= top + view - high else min(y, max(top, y + high - view // high * high))
+
+    def focusNextPrevChild(self, on):
+        """Qt's own would bring the song back into sight that the keyboard just left."""
+        return self.window_.focusNextPrevChild(on)
 
     def wheelEvent(self, e):
         """One click of a mouse wheel glides one song on, or as many as the computer is set to. A touchpad stays direct: it sends any number, and hardly ever whole clicks."""
-        turned, bar, high, lines = e.angleDelta().y(), self.verticalScrollBar(), tall(ROW), QApplication.wheelScrollLines()
+        turned, high, lines = e.angleDelta().y(), tall(ROW), QApplication.wheelScrollLines()
         if not turned or turned % 120 or e.source() != Qt.MouseEventSource.MouseEventNotSynthesized:  # not pixelDelta: on a Mac and with X11 a wheel has that too
             self.roll.stop()
             super().wheelEvent(e)
         else:
-            aim = self.roll.aim if self.roll.state() == look.Slide.State.Running else bar.value()
             songs = max(1, round(lines / 3) if lines >= 0 else self.height() // high - 1)  # three lines are one song, and -1 is a page
-            self.scroll_to(round(aim / high - turned / 120 * songs) * high)
+            self.scroll_to(round(self.aim / high - turned / 120 * songs) * high)
         e.accept()  # or else the window would get it too
         QTimer.singleShot(200, self.touched)
 
@@ -799,7 +809,7 @@ class Window(look.DropIn, QWidget):
         super().__init__()
         self.songs, self.rows, self.note = songs, {}, engine.Note()
         self.over = self.wrong = self.stopping = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about. stopping: everything was cancelled
-        self.last = self.taskbar = None  # the song that had the keyboard last. The taskbar comes when the window is shown
+        self.last = self.taskbar = self.bar = None  # the song that had the keyboard last. The taskbar comes when the window is shown, and only a Mac has a menu bar
         self.left = self.top = self.pad = self.margin = 0  # place() works these out
         self.taps = [QPointF()]  # where the last two presses were
         self.pasted = "", 0.0  # what, and when
@@ -835,7 +845,7 @@ class Window(look.DropIn, QWidget):
         room, kept = self.screen().availableGeometry(), self.songs.kept()
         most = QRect(0, 0, room.width() - 16, room.height() - 48).size()  # a small laptop has less room
         self.setMinimumSize(self.minimumSize().boundedTo(most))
-        if isinstance(kept.get("window"), str) and self.restoreGeometry(QByteArray.fromBase64(kept["window"].encode())):
+        if isinstance(kept.get("window"), str) and self.restoreGeometry(QByteArray.fromBase64(kept["window"].encode("ascii", "ignore"))):
             if not kept.get("sized"):  # it was as high as its songs, and those aren't here any more
                 self.ours = self.normalGeometry().height()
                 if not self.isMaximized():
@@ -1129,8 +1139,12 @@ class Window(look.DropIn, QWidget):
             self.all.setToolTip("Empties the list. Your MP3s stay in the folder." if words == "Clear list" else "")
             self.place()
         self.setWindowTitle(songs.title())
+        if not self.rows:  # its words go while a playlist is being read
+            self.list.viewport().update()
         if self.taskbar:
             self.taskbar.show(now.fraction, bool(songs.hold))
+        if self.bar:
+            self.bar.can["Cancel all"].setEnabled(busy), self.bar.can["Clear list"].setEnabled(bool(songs.songs) and not busy)
         if self.question.isVisible():
             self.question.tell() if busy else self.question.answer_stay()
         self.write()
@@ -1191,7 +1205,7 @@ class Window(look.DropIn, QWidget):
     # ---------- the keyboard ----------
     def way_in(self):
         """Where the keyboard comes into the songs: the one that had it last if that's in sight, or else the first one that is."""
-        rows, top, high = self.list.rows, self.list.verticalScrollBar().value(), tall(ROW)
+        rows, top, high = self.list.rows, self.list.aim, tall(ROW)
         if rows:
             at = min(-(-top // high), len(rows) - 1)
             seen, last = rows[at:max(at + 1, (top + self.list.height()) // high)], self.rows.get(self.last)
@@ -1251,6 +1265,8 @@ class Window(look.DropIn, QWidget):
 
     def menu(self, song, at=None):
         """What can be done with a song: where the mouse is, or under this button. From the keyboard it opens under the song's own."""
+        if song not in self.rows:  # it's just going away
+            return
         menu, mouse = look.dress_menu(Menu(self)), isinstance(at, QPoint)
         menu.dots = self.rows[song].more
         for key, words in self.songs.actions(song):
@@ -1282,7 +1298,8 @@ class Window(look.DropIn, QWidget):
 
 def menu_bar(window):
     """On a Mac people look for things in the bar at the top of the screen. The same words as in the window, and nothing that isn't in there."""
-    bar, key, songs, box, actions = QMenuBar(), QKeySequence.StandardKey, window.songs, window.box, {}
+    bar, key, songs, box = QMenuBar(), QKeySequence.StandardKey, window.songs, window.box
+    bar.can = {}  # its items
 
     def menu(title, *items):
         m = bar.addMenu(title)
@@ -1297,15 +1314,10 @@ def menu_bar(window):
             if keys:
                 action.setShortcut(QKeySequence(keys))
             m.addAction(action)
-            actions[words] = action
-        return m
-
-    def look_at_list():
-        actions["Cancel all"].setEnabled(songs.busy), actions["Clear list"].setEnabled(bool(songs.songs) and not songs.busy)
+            bar.can[words] = action
 
     menu("File", ("Open folder", songs.open_folder, "Ctrl+O"), ("Change folder...", window.ask_folder, ""), None, ("Cancel all", lambda: window.question.answer_stay() if window.question.isVisible() else window.cancel_all(), "Ctrl+."), ("Clear list", songs.clear, ""), None, ("Close", window.close, key.Close),
          ("About Tapelift", lambda: songs.say(f"Tapelift {engine.VERSION}. Free, made by mattlovescode."), "", QAction.MenuRole.AboutRole))
-    songs.counted.connect(look_at_list), look_at_list()  # not only when the menu opens: until then its keys would stay dead
     menu("Edit", ("Undo", lambda: box.undo() if box.isUndoAvailable() else window.undo(), key.Undo), ("Redo", box.redo, key.Redo), None,
          ("Cut", box.cut, key.Cut), ("Copy", window.copy, key.Copy), ("Paste", lambda: window.paste(system.clipboard().text()), key.Paste), ("Select all", box.selectAll, key.SelectAll))
     menu("Window", ("Minimize", window.showMinimized, "Ctrl+M"), ("Zoom", lambda: window.showNormal() if window.isMaximized() else window.showMaximized(), ""))
