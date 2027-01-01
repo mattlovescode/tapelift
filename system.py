@@ -125,12 +125,12 @@ def clipboard():
 
 
 def may_look():
-    """Newer Macs can ask the person each time an app looks at what's copied, unless they just pressed Paste. Then Tapelift doesn't look by itself."""
+    """Newer Macs can ask the person when an app looks at what's copied, and the app stands still until they answer. Then Tapelift doesn't look by itself."""
     if not MAC:
         return True
     board, word = mac(b"NSPasteboard", b"generalPasteboard"), b"accessBehavior"
     knows = mac(board, b"respondsToSelector:", ctypes.c_bool, ctypes.c_void_p, selector(word))
-    return not knows or mac(board, word, ctypes.c_long) in (0, 2)  # never asked so far, or always allowed
+    return not knows or mac(board, word, ctypes.c_long) == 2  # always allowed. That's how it is so far
 
 
 def as_file(*paths):

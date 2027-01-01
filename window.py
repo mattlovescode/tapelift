@@ -433,6 +433,7 @@ class List(QScrollArea):
         self.slide = look.Slide(self, self.step, 1.0, ms=240)
         self.roll = look.Slide(self, lambda y: self.verticalScrollBar().setValue(round(y)), ms=160)
         self.phase, self.light = 0.0, look.Loop(self, self.shine, ms=1400)
+        self.soon = QTimer(self, singleShot=True, interval=0, timeout=self.keep_up)  # once, however many songs changed
 
     @property
     def moving(self):
@@ -555,7 +556,7 @@ class List(QScrollArea):
     # ---------- songs change ----------
     def state_changed(self):
         self.bar.update()
-        self.keep_up()
+        self.soon.start()
 
     def shine(self, phase):
         self.phase = phase
