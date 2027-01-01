@@ -12,7 +12,8 @@ DefaultDirName={localappdata}\tapelift
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
+AppMutex=tapelift
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -32,6 +33,9 @@ ReadyLabel2b=Press Install to start.
 FinishedHeadingLabel=Tapelift is ready
 FinishedLabel=You'll find it on your desktop and in the Start menu.
 ClickFinish=
+WinVersionTooLowError=Tapelift needs Windows 10 from October 2018 or newer. Run Windows Update, then open this file again.
+SetupAppRunningError=Tapelift is open.%n%nClose it, then press OK.
+UninstallAppRunningError=Tapelift is open.%n%nClose it, then press OK.
 
 [Files]
 Source: "..\out\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs ignoreversion
@@ -52,6 +56,15 @@ var
   Busy: TOutputMarqueeProgressWizardPage;
 
 function SetEnv(Name, Value: String): Boolean; external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+function FindWindow(Kind, Title: String): HWND; external 'FindWindowW@user32.dll stdcall';
+
+{ Version 1.0 has no mutex. }
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  while Result and (FindWindow('TkTopLevel', 'Tapelift') <> 0) do
+    Result := SuppressibleMsgBox('Tapelift is open.' + #13#10#13#10 + 'Close it, then press OK.', mbInformation, MB_OKCANCEL, IDCANCEL) = IDOK;
+end;
 
 procedure InitializeWizard;
 begin
@@ -84,4 +97,10 @@ begin
   finally
     Busy.Hide;
   end;
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssPostInstall then  { everything is new, so the first song doesn't have to wait for an update }
+    SaveStringToFile(ExpandConstant('{app}\venv\last-update'), '', False);
 end;

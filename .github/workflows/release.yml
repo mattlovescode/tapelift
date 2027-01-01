@@ -24,7 +24,7 @@ jobs:
           New-Item -ItemType Directory out\app, out\uv | Out-Null
           Copy-Item (Get-Command uv).Source out\uv
           Copy-Item (Get-ChildItem -Recurse "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')\uv-*" -Filter LICENSE-MIT).FullName out\uv\LICENSE
-          Copy-Item -Recurse app.pyw, downloader.py, requirements.txt, assets out\app
+          Copy-Item -Recurse *.py, app.pyw, requirements.txt, assets out\app
       - name: Make the setup file
         shell: pwsh
         run: |
@@ -53,7 +53,7 @@ jobs:
         with: {name: Tapelift-Setup}
       - name: Install, check, open, update, remove
         shell: powershell
-        run: .\setup\try.ps1
+        run: .\setup\try.ps1 -FromOld:$${{ matrix.os == 'windows-2022' }}
       - uses: actions/upload-artifact@v4
         if: always() && matrix.os == 'windows-2025'
         with: {name: pictures, path: "*.png"}

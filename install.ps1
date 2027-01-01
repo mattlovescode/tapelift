@@ -21,18 +21,18 @@
         if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
         New-Item -ItemType Directory $tmp | Out-Null
 
+        $version = 'heads/master'
+        if ([Environment]::OSVersion.Version.Build -lt 17763) { $version = 'tags/v1.0' }  # the newest one needs Windows 10 from October 2018
         Write-Host 'Getting Tapelift...'
         if ($env:TAPELIFT_SOURCE) {
             $source = $env:TAPELIFT_SOURCE
         } else {
-            Invoke-WebRequest -UseBasicParsing 'https://github.com/mattlovescode/tapelift/archive/refs/heads/master.zip' -OutFile "$tmp\app.zip"
+            Invoke-WebRequest -UseBasicParsing "https://github.com/mattlovescode/tapelift/archive/refs/$version.zip" -OutFile "$tmp\app.zip"
             Expand-Archive "$tmp\app.zip" "$tmp\zip"
-            $source = "$tmp\zip\tapelift-master"
+            $source = (Get-ChildItem "$tmp\zip")[0].FullName
         }
         New-Item -ItemType Directory -Force "$base\app" | Out-Null
-        foreach ($item in 'app.pyw', 'downloader.py', 'requirements.txt', 'assets') {
-            Copy-Item -Recurse -Force "$source\$item" "$base\app"
-        }
+        Copy-Item -Recurse -Force "$source\*.py", "$source\app.pyw", "$source\requirements.txt", "$source\assets" "$base\app"
 
         Write-Host 'Getting the parts it needs (a few minutes on slow internet)...'
         $env:UV_UNMANAGED_INSTALL = "$base\uv"
@@ -44,6 +44,7 @@
         # Always the x86_64 Python: some parts have no Windows ARM version, and ARM PCs run it fine.
         Invoke-Step 'Getting Python' "$base\uv\uv.exe" @('venv', '-q', '--no-config', '--allow-existing', '--managed-python', '--python', 'cpython-3.13-windows-x86_64', "$base\venv")
         Invoke-Step 'Getting the parts' "$base\uv\uv.exe" @('pip', 'install', '-q', '--no-config', '--no-cache', '-U', '--python', $python, '-r', "$base\app\requirements.txt")
+        New-Item -ItemType File -Force "$base\venv\last-update" | Out-Null  # everything is new, so the first song doesn't have to wait for an update
 
         # Shell.Application, because WScript.Shell can't write a path with letters from another alphabet
         $desktop = [Environment]::GetFolderPath('Desktop')

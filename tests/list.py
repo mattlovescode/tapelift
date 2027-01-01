@@ -1,0 +1,391 @@
+"""Checks the list of songs, without a window and without YouTube: python list.py <app folder>"""
+import faulthandler, json, sys, tempfile, threading, time
+from pathlib import Path
+faulthandler.dump_traceback_later(50, exit=True)
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+qt = QCoreApplication([])
+import downloader, songs as engine, system
+
+wrong = []
+sys.excepthook = lambda *e: (wrong.append(e), sys.__excepthook__(*e))
+
+
+class Board:
+    value = ""
+    def text(self): return self.value
+    def setText(self, t): self.value = t
+    def setMimeData(self, d): self.value = d
+
+
+board, opened, calls, gates, answers, net = Board(), [], [], {}, {}, {"up": True}
+system.clipboard, system.stay_awake = lambda: board, lambda on: None
+system.play = system.show = system.browse = lambda p: opened.append(p)
+
+
+def wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def until(what, seconds=8):
+    end = time.time() + seconds
+    while not what():
+        assert time.time() < end, "waited too long"
+        wait(10)
+
+
+tmp = Path(tempfile.mkdtemp(prefix="tapelift-check-"))
+
+
+def download(vid, folder, tell, cancelled, log=None):
+    """Each song waits at its gate until the check lets it go on, and then ends the way `answers` says."""
+    calls.append(vid)
+    tell("found", (f"Title {vid[-2:]}", "Artist", 61))
+    tell("downloading", .5)
+    gate = gates.setdefault(vid, threading.Event())
+    while not gate.wait(.01):
+        if cancelled():
+            raise downloader.Cancelled
+    how = answers.get(vid)
+    if isinstance(how, list):
+        how = how.pop(0) if how else None
+    if how:
+        raise downloader.Later(how) if how in downloader.WAITS else downloader.DownloadError(how, "raw words")
+    path = Path(folder) / f"{vid}.mp3"
+    had = path.exists()
+    path.write_bytes(b"x")
+    return path, had
+
+
+downloader.download, downloader.online, downloader.MUSIC = download, lambda: net["up"], tmp
+downloader.look_up = lambda kind, code: (f"Name {code[-2:]}", "Artist", "https://x/y.jpg")
+downloader.get = lambda link: b"jpg"
+downloader.playlist = lambda code: ("Road trip", [(f"list{code[-1]}{i:06d}", f"List {i}", "A", 100) for i in range(12)], 3, False)
+
+
+def v(n): return f"song{n:07d}"
+def link(n): return f"https://youtu.be/{v(n)}"
+def go(*ns):
+    for n in ns: gates.setdefault(v(n) if isinstance(n, int) else n, threading.Event()).set()
+
+
+def make(settings=None):
+    calls.clear(), gates.clear(), answers.clear(), opened.clear()
+    net["up"], board.value = True, ""
+    s = engine.Songs(settings, start=False)
+    s.log, s.ends = [], []
+    s.said.connect(lambda n: s.log.append(n)), s.finished.connect(s.ends.append)
+    s.heard = []
+    s.spoken.connect(lambda t, now: s.heard.append((t, now)))
+    for job in s.look, s.look:
+        threading.Thread(target=job, daemon=True).start()
+    s.ready = True
+    return s
+
+
+def states(s): return [x.state for x in s.songs]
+
+
+# ---------- links ----------
+s = make()
+assert s.paste(link(1)) and [x.vid for x in s.songs] == [v(1)]
+until(lambda: s.songs[0].title)
+assert not s.paste("hello") and s.log[-1].bad and "not a link" in s.log[-1].text and s.heard[-1][1]
+assert s.paste(link(1)) and len(s.songs) == 1 and s.log[-1].text == "That song is already in the list."
+s.paste(f"{link(2)}\n{link(3)} and {link(1)}")
+assert [x.vid for x in s.songs] == [v(2), v(3), v(1)], "the newest on top, a paste keeps its own order"
+assert s.log[-1].text == "Added 2 songs. 1 was already in the list."
+until(lambda: calls == [v(1), v(2)])
+wait(60)
+assert calls == [v(1), v(2)] and states(s) == ["working", "waiting", "working"], "two at a time, first come first served"
+go(1, 2, 3)
+until(lambda: s.ends)
+assert states(s) == ["saved"] * 3 and s.log[-1].text == f"All 3 songs are in {engine.cut(tmp.name)}." and s.log[-1].action == "Open folder" and s.unseen and s.title() == "Done - Tapelift"
+s.seen()
+assert s.title() == "Tapelift" and len(s.ends) == 1 and s.ends[0].saved == 3
+s.act("play", s.songs[0]), s.act("show", s.songs[1])
+assert opened == [s.songs[0].path, s.songs[1].path]
+s.songs[0].path.unlink()
+s.act("play", s.songs[0])
+assert len(opened) == 2 and s.songs[0].lost and s.says(s.songs[0]) == "Not in the folder any more" and s.actions(s.songs[0])[0] == ("again", "Get it again") and len(calls) == 3, "never downloads again by itself"
+s.act("again", s.songs[0])
+until(lambda: len(s.ends) == 2)
+assert states(s) == ["saved"] * 3 and not s.songs[0].lost
+s.paste(link(1).replace("youtu.be/", "www.youtube.com/watch?v="))
+assert len(calls) == 4 and s.log[-1].text == "That song is already in the list."
+print("links ok")
+
+# ---------- cancel, undo, late reports ----------
+s = make()
+s.paste(" ".join(map(link, range(1, 7))))
+until(lambda: s.songs[1].step == "downloading")
+old = s.songs[0].cancel
+s.cancel(s.songs[0])
+assert states(s)[:3] == ["cancelled", "working", "working"], "cancelling is instant and the next one starts"
+s.hear("downloading", s.songs[0], .9, old), s.hear("failed", s.songs[0], downloader.DownloadError("odd"), old)
+assert s.songs[0].state == "cancelled" and s.songs[0].fraction < .9
+s.again(s.songs[0])
+s.hear("saved", s.songs[0], (tmp / "x.mp3", False), old)
+assert s.songs[0].state == "waiting", "what an earlier go still says doesn't count"
+s.cancel_all()
+assert states(s) == ["cancelled"] * 6 and s.log[-1].text == "Cancelled 6 songs." and not s.running and s.title() == "Tapelift" and not s.ends
+undo = s.log[-1].do
+undo()
+assert s.totals().busy == 6 and len(s.running) == 2
+go(*range(1, 7))
+until(lambda: s.ends)
+assert s.ends[0].saved == 6 and s.ends[0].size == 6
+one = s.songs[2]
+s.remove(one)
+assert one not in s.songs and s.log[-1].text == "Removed from the list. The MP3 stays in the folder."
+s.log[-1].do()
+assert s.songs[2] is one
+s.clear()
+assert not s.songs and s.log[-1].text == "List cleared. Your MP3s stay in the folder."
+s.log[-1].do()
+assert len(s.songs) == 6 and s.songs[2] is one and states(s) == ["saved"] * 6
+print("cancel and undo ok")
+
+# ---------- playlists ----------
+s = make()
+s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
+assert s.lists and s.lists[0].reading and s.shown.about == "reading"
+until(lambda: len(s.songs) == 12)
+assert s.lists[0].songs == s.songs and s.lists[0].name == "Road trip" and s.log[-1].text == "Added 12 songs from Road trip. 3 are private or deleted."
+s.paste(link(50))
+assert s.songs[0].vid == v(50) and s.next() is s.songs[0], "a song pasted by hand goes before the ones from a playlist"
+s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
+until(lambda: "already" in s.log[-1].text)
+assert s.log[-1].text == "All 12 songs from Road trip are already in the list." and len(s.lists) == 1
+s.cancel_all(s.lists[0].songs)
+assert s.songs[0].busy and s.totals(s.lists[0].songs).cancelled == 12
+s.clear()
+assert len(s.songs) == 1 and not s.lists
+s.log[-1].do()
+assert len(s.lists) == 1 and len(s.lists[0].songs) == 12 and len(s.songs) == 13
+go(50)
+until(lambda: s.ends)
+s = make()
+s.paste("https://www.youtube.com/watch?v=song0000001&list=PLxxxx2")
+assert s.log[-1].action == "Get the whole playlist" and len(s.songs) == 1 and ("playlist", "Get the whole playlist") in s.actions(s.songs[0])
+s.log[-1].do()
+until(lambda: len(s.songs) == 13)
+real = downloader.playlist
+def broken(code): raise downloader.DownloadError("private list")
+downloader.playlist = broken
+s.paste("https://www.youtube.com/playlist?list=PLxxxx3")
+until(lambda: s.log[-1].bad)
+assert s.log[-1].action == "Try again" and not any(p.reading for p in s.lists)
+downloader.playlist = real
+s.log[-1].do()
+until(lambda: len(s.songs) == 25)
+s.cancel_all()
+print("playlists ok")
+
+# ---------- trouble ----------
+s = make()
+answers[v(1)], answers[v(2)], answers[v(3)] = "private", "refused", "full"
+go(1, 2)
+s.paste(" ".join(map(link, (1, 2, 3, 4, 5, 6))))
+until(lambda: states(s)[:2] == ["failed"] * 2)
+assert s.actions(s.songs[0])[0] == ("remove", "Remove") and s.actions(s.songs[1])[0] == ("again", "Try again") and s.songs[0].raw == "raw words"
+go(4)
+until(lambda: s.songs[3].state == "saved" and s.songs[4].state == "working")
+go(3)
+until(lambda: s.songs[5].state == "failed")
+assert states(s)[4] == "working" and s.songs[5].note.startswith("Your disk is full"), "a full disk stops what's waiting"
+go(5)
+until(lambda: s.ends)
+assert s.log[-1].text == "2 songs are saved, 4 didn't work." and s.log[-1].action == "Try those again" and s.failed() == [s.songs[1], s.songs[2], s.songs[5]] and s.title() == "4 didn't work - Tapelift"
+answers.clear()
+go(6)
+s.log[-1].do()
+until(lambda: len(s.ends) == 2)
+assert states(s) == ["failed"] + ["saved"] * 5 and s.ends[-1].size == 6, "the same batch goes on"
+
+# no internet: the list waits and goes on, nothing fails
+s = make()
+answers[v(1)], answers[v(2)], net["up"] = ["offline"], ["offline"], False
+go(1, 2, 3)
+s.paste(" ".join(map(link, (1, 2, 3))))
+until(lambda: s.hold)
+until(lambda: not s.running)
+assert s.hold.kind == "offline" and states(s) == ["waiting"] * 3 and s.says(s.songs[2]) == "Waiting for the internet" and s.shown.about == "hold" and s.shown.action == "Try now"
+wait(200)
+assert len(calls) == 2, "nobody tries while the internet is away"
+net["up"] = True
+until(lambda: s.ends)
+assert states(s) == ["saved"] * 3 and not s.hold
+
+# one video that gets stuck while the internet is fine doesn't hold up the others, and gives up after a few goes
+s = make()
+answers[v(1)] = "offline"
+s.STUCK_WAIT = 0
+real_shot, QTimer_ = engine.QTimer.singleShot, engine.QTimer
+engine.QTimer.singleShot = staticmethod(lambda ms, what: real_shot(min(ms, 20), what))
+go(1, 2, 3)
+s.paste(" ".join(map(link, (1, 2, 3))))
+until(lambda: s.ends)
+engine.QTimer.singleShot = real_shot
+assert states(s) == ["failed", "saved", "saved"] and calls.count(v(1)) == engine.STUCK and s.songs[0].problem == "offline"
+
+# YouTube wants a break: one song that hears it lets another one try first, then everything waits
+s = make()
+answers[v(1)], answers[v(2)] = ["break"], ["break"]
+s.paste(" ".join(map(link, (1, 2, 3))))
+until(lambda: s.songs[1].step == "downloading" and s.songs[0].step == "downloading")
+go(1)
+until(lambda: s.songs[2].state == "working")
+assert not s.hold and s.songs[0].state == "waiting"
+go(2)
+until(lambda: s.hold)
+assert s.hold.kind == "break" and s.says(s.songs[0]) == "Waiting for YouTube" and "Next try at" in s.shown.text and s.pause.isActive() and s.title().startswith("Next try at")
+n = len(calls)
+go(3)
+until(lambda: s.songs[2].state == "saved")
+assert s.hold and len(calls) == n
+s.shown.do()
+until(lambda: s.ends)
+assert states(s) == ["saved"] * 3 and not s.hold and not s.pause.isActive()
+
+# a new link during a break is tried at once, and cancelling everything ends the break
+s = make()
+answers[v(1)] = ["break", "break"]
+go(1, 2)
+s.paste(link(1))
+until(lambda: s.hold)
+s.paste(link(2))
+until(lambda: s.songs[0].state == "saved" and s.hold)
+s.cancel_all()
+assert not s.hold and not s.pause.isActive()
+print("trouble ok")
+
+# ---------- the clipboard ----------
+s = make()
+seen = []
+s.offered.connect(seen.append)
+s.look_at_clipboard(link(1))
+assert s.offer.kind == "song" and not s.songs and s.offer.name == ""
+until(lambda: s.offer.cover)
+assert s.offer.name == "Name 01"
+s.look_at_clipboard(link(1))
+assert s.offer.cover, "the same link again doesn't start over"
+s.turn_down()
+s.look_at_clipboard(link(1))
+assert not s.offer
+s.look_at_clipboard("https://www.youtube.com/playlist?list=PLxxxx1")
+assert s.offer.kind == "playlist"
+s.look_at_clipboard("my password")
+assert not s.offer and seen[-1] is None
+s.look_at_clipboard(link(2) + "\n" + link(3))
+assert s.offer.kind == "several" and s.offer.says == "The 2 links you copied"
+s.take()
+assert len(s.songs) == 2 and not s.offer
+s.look_at_clipboard(link(3))
+assert not s.offer, "it's in the list already"
+s.look_at_clipboard(f"look at {link(4)} and {link(5)}, so good")
+assert not s.offer
+s.look_at_clipboard("x" * 300 + link(4))
+assert not s.offer
+assert not s.paste_clipboard() and s.log[-1].text.startswith("Nothing copied yet")
+board.value = link(6)
+assert s.paste_clipboard() and s.songs[0].vid == v(6)
+s.act("link", s.songs[0])
+s.look_at_clipboard(board.value)
+assert not s.offer
+s.cancel_all()
+print("clipboard ok")
+
+# ---------- the folder, and what wasn't finished ----------
+settings = tmp / "settings" / "tapelift.json"
+settings.parent.mkdir()
+s = make(settings)
+there = tmp / "there"
+s.choose(there)
+assert there.is_dir() and s.folder == there and s.kept()["folder"] == str(there) and s.log[-1].text == "Songs go to there now."
+s.paste(" ".join(map(link, (1, 2, 3))))
+s.choose(tmp)
+assert s.log[-1].text.startswith("Songs you add from now on go to") and s.songs[0].folder == there
+s.paste(link(1))
+assert len(s.songs) == 4, "for another folder it's another song"
+go(2)
+until(lambda: s.songs[2].state == "saved")
+s.leave()
+left = json.loads((settings.parent / "unfinished.json").read_text("utf-8"))
+assert [x[0] for x in left] == [v(1), v(1), v(3)]
+again = make(settings)
+assert again.offer.kind == "left" and again.offer.says == "3 songs didn't finish last time" and again.folder == tmp
+again.look_at_clipboard(link(9))
+assert again.offer.kind == "left"
+again.paste(link(8))
+again.leave()
+assert len(json.loads((settings.parent / "unfinished.json").read_text("utf-8"))) == 4, "an offer nobody answered isn't lost"
+again = make(settings)
+again.look_at_clipboard(link(9))
+again.take()
+assert len(again.songs) == 4 and again.songs[-1].folder and again.offer.kind == "song"
+again.cancel_all()
+until(lambda: not (settings.parent / "unfinished.json").exists(), 3)
+settings.write_text(json.dumps({"folder": str(tmp / "gone")}), "utf-8")
+s = make(settings)
+wait(30)
+assert s.folder == tmp and s.log[-1].text.startswith("Can't find gone. Songs go to")
+settings.write_text("broken", "utf-8")
+assert make(settings).folder == tmp
+s = make()
+x = s.add([engine.Song(v(1), tmp / "a file.txt" / "no")])[0][0]
+(tmp / "a file.txt").write_text("x")
+s.choose(tmp / "a file.txt" / "no")
+assert s.log[-1].text.startswith("Can't save in") and s.log[-1].bad and s.folder == tmp
+s.cancel(x), s.fail(x, downloader.DownloadError("no folder"))
+s.again(x)
+assert x.folder == tmp, "after a problem with the folder it uses the one of now"
+s.cancel_all()
+print("folder and unfinished ok")
+
+# ---------- the daily update ----------
+s = make()
+s.ready = False
+s.paste(link(1) + " " + link(2)), s.paste("https://www.youtube.com/playlist?list=PLxxxx1")
+s.hear("updating", None, True, None)
+assert s.says(s.songs[0]) == "Getting ready" and s.updating and not calls
+s.fade.stop(), s.forget_answer()
+assert s.shown.about == "update"
+s.hear("ready", None, None, None)
+s.hear("updating", None, True, None)  # comes in too late
+assert not s.updating
+until(lambda: len(s.songs) == 14 and len(calls) == 2)
+s.cancel_all()
+
+# ---------- a new Tapelift ----------
+settings.write_text("{}", "utf-8")
+s = make(settings)
+s.hear("newest", None, engine.VERSION, None)
+assert not any(n.text for n in s.log) and s.line().text == ""
+s.hear("newest", None, "10.2", None)
+assert s.log[-1].text == "Tapelift 10.2 is out." and s.log[-1].about == "new"
+s.log[-1].do()
+assert opened == [engine.NEWEST]
+s.paste(link(77))
+assert s.shown.text == "", "it only shows while nothing is going on"
+go(77)
+until(lambda: s.ends)
+assert s.shown.text.startswith("Saved to")
+s.leave()
+assert make(settings).line().text == "Tapelift 10.2 is out."
+
+# ---------- words ----------
+for text, says in (("", "Paste a YouTube link first."), ("https://open.spotify.com/track/1", "That link isn't from YouTube."), ("https://www.youtube.com/@someone", "That's not a song or a playlist."),
+                   ("https://youtu.be/abc", "Part of that link is missing."), ("https://www.youtube.com/playlist?list=WL", "Only you can see that list."), ("https://music.youtube.com/browse/MPREb_x", "That's not a song or a playlist.")):
+    assert not downloader.links(text) and downloader.why_not(text).startswith(says), (text, downloader.why_not(text))
+assert engine.Song(v(1), tmp, seconds=3727).length == "1:02:07" and engine.Song(v(1), tmp, seconds=61.4).length == "1:01" and engine.Song(v(1), tmp).length == ""
+for key, text in downloader.TEXTS.items():
+    assert len(text) < 78 and "\u2014" not in text and not text.endswith("..."), key
+assert not wrong, wrong
+print("the list: all good")
+import os, shutil
+shutil.rmtree(tmp, ignore_errors=True)
+sys.stdout.flush()
+os._exit(0)

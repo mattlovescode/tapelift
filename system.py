@@ -1,0 +1,232 @@
+"""The things that are different on Windows, Mac and Linux. Nothing in here may ever stop the app: if a system says no, it just doesn't happen."""
+import ctypes
+import getpass
+import os
+import subprocess
+import sys
+import time
+import uuid
+
+from PySide6.QtCore import QMimeData, Qt, QUrl
+from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QDesktopServices, QGuiApplication
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
+WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
+SHOW = "Show in Finder" if MAC else "Show in folder"
+
+
+# ---------- one Tapelift at a time ----------
+class OnlyOne:
+    """Two windows would write over each other's list. Started again, the first window comes to the front: ask `first` once, before making a window."""
+
+    def __init__(self, name="tapelift"):
+        self.name, self.window, self.server, mine = f"{name}-{getpass.getuser()}", None, QLocalServer(), True
+        if WINDOWS:  # the setup looks for this one too
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            self.mutex = kernel.CreateMutexW(None, False, name)
+            mine = ctypes.get_last_error() != 183
+        end = time.monotonic() + (0 if mine else 5)  # the first one may still be starting
+        while not (there := self.wave()) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.first = not there
+        if self.first:
+            QLocalServer.removeServer(self.name)  # what a crash left behind
+            self.server.newConnection.connect(self.visit)
+            self.server.listen(self.name)
+
+    def wave(self):
+        socket = QLocalSocket()
+        socket.connectToServer(self.name)
+        if not socket.waitForConnected(300):
+            return False
+        if WINDOWS:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # the person started this one, so only this one may bring a window forward
+        socket.write(os.environ.get("XDG_ACTIVATION_TOKEN", "").encode() + b"\n")  # the same thing on Wayland
+        socket.waitForBytesWritten(300)
+        socket.disconnectFromServer()
+        return True
+
+    def visit(self):
+        visitor = self.server.nextPendingConnection()
+        visitor.disconnected.connect(visitor.deleteLater)
+        visitor.readyRead.connect(lambda: self.come(bytes(visitor.readAll()).decode().strip()))
+
+    def come(self, token=""):
+        if token:
+            os.environ["XDG_ACTIVATION_TOKEN"] = token
+        if self.window:
+            self.window.setWindowState(self.window.windowState() & ~Qt.WindowState.WindowMinimized | Qt.WindowState.WindowActive)
+            self.window.show(), self.window.raise_(), self.window.activateWindow()
+
+
+# ---------- songs are files ----------
+def play(path):
+    """Opens a song in the person's own music player."""
+    if WINDOWS:
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if MAC else "xdg-open", str(path)], stderr=subprocess.DEVNULL)
+
+
+def show(path):
+    """Opens a folder, or the folder a song is in with the song selected."""
+    if WINDOWS:
+        subprocess.Popen(f'explorer /select,"{path}"') if path.is_file() else os.startfile(path)
+    elif MAC:
+        subprocess.Popen(["open", "-R", str(path)] if path.is_file() else ["open", str(path)])
+    elif path.is_file() and subprocess.run(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "--print-reply", "/org/freedesktop/FileManager1",
+                                            "org.freedesktop.FileManager1.ShowItems", f"array:string:{QUrl.fromLocalFile(str(path)).toString(QUrl.ComponentFormattingOption.FullyEncoded)}", "string:"],
+                                           capture_output=True, timeout=5).returncode == 0:
+        pass
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent if path.is_file() else path)], stderr=subprocess.DEVNULL)
+
+
+def browse(link):
+    QDesktopServices.openUrl(QUrl(link))
+
+
+def clipboard():
+    """Always use this one: pictures and tests put a pretend clipboard here."""
+    return QGuiApplication.clipboard()
+
+
+def as_file(*paths):
+    """For a drag or the clipboard: real files, for folders, chats and video editors."""
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    return data
+
+
+def copy_file(path):
+    clipboard().setMimeData(as_file(path))
+
+
+# ---------- what the person asked their computer for ----------
+def wishes():
+    """(less motion, how much bigger text should be, more contrast). Ask at the start and each time the app becomes active. On Linux it takes a moment."""
+    try:
+        return windows_wishes() if WINDOWS else mac_wishes() if MAC else linux_wishes()
+    except Exception:
+        return False, 1.0, False
+
+
+def windows_wishes():
+    import winreg
+    from ctypes import wintypes
+
+    class Contrast(ctypes.Structure):
+        _fields_ = [("size", wintypes.UINT), ("flags", wintypes.DWORD), ("name", wintypes.LPWSTR)]
+
+    ask, moves, contrast = ctypes.windll.user32.SystemParametersInfoW, wintypes.BOOL(1), Contrast(ctypes.sizeof(Contrast))
+    ask(0x1042, 0, ctypes.byref(moves), 0)  # Settings, Accessibility, Visual effects, Animation effects
+    ask(0x42, contrast.size, ctypes.byref(contrast), 0)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility") as key:
+            bigger = winreg.QueryValueEx(key, "TextScaleFactor")[0] / 100
+    except OSError:  # never changed
+        bigger = 1.0
+    return not moves.value, min(max(bigger, 1.0), 2.25), bool(contrast.flags & 1)
+
+
+def mac_wishes():
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+
+    def ask(target, name, kind):
+        return ctypes.CFUNCTYPE(kind, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))(target, objc.sel_registerName(name))
+
+    space = ask(objc.objc_getClass(b"NSWorkspace"), b"sharedWorkspace", ctypes.c_void_p)
+    return ask(space, b"accessibilityDisplayShouldReduceMotion", ctypes.c_bool), 1.0, ask(space, b"accessibilityDisplayShouldIncreaseContrast", ctypes.c_bool)
+
+
+def linux_wishes():
+    def ask(schema, key):
+        return subprocess.run(["gsettings", "get", schema, key], capture_output=True, text=True, timeout=2).stdout.strip()
+    return ask("org.gnome.desktop.interface", "enable-animations") == "false", 1.0, ask("org.gnome.desktop.a11y.interface", "high-contrast") == "true"
+
+
+def speak(widget, text, now=False):
+    """Says something to people with a screen reader. Nobody else notices."""
+    if text and QAccessible.isActive():
+        event = QAccessibleAnnouncementEvent(widget, text)
+        event.setPoliteness(QAccessible.AnnouncementPoliteness.Assertive if now else QAccessible.AnnouncementPoliteness.Polite)
+        QAccessible.updateAccessibility(event)
+
+
+# ---------- while songs are downloading ----------
+awake = None
+
+
+def stay_awake(on):
+    """A long list goes on while nobody is there. Only the screen may turn off."""
+    global awake
+    if on == bool(awake):
+        return
+    try:
+        if WINDOWS:
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+            awake = on
+        elif on:
+            awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())] if MAC else
+                                     ["systemd-inhibit", "--what=idle:sleep", "--who=Tapelift", "--why=Songs are downloading", "tail", "-f", f"--pid={os.getpid()}", "/dev/null"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            awake.terminate()
+            awake = None
+    except OSError:
+        awake = on
+
+
+def guid(text):
+    return (ctypes.c_ubyte * 16)(*uuid.UUID(text).bytes_le)
+
+
+def method(thing, number, *kinds):
+    """Method number so many of a Windows COM object."""
+    table = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    return lambda *values: ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *kinds)(table[number])(thing, *values)
+
+
+class Taskbar:
+    """The bar on the button in the Windows taskbar, and a number on the icon everywhere. Make it once the window is shown."""
+
+    def __init__(self, window):
+        self.window, self.it, self.last = window, None, None
+        if WINDOWS:
+            it, make = ctypes.c_void_p(), ctypes.windll.ole32.CoCreateInstance
+            make.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+            if make(guid("56fdf344-fd6d-11d0-958a-006097c9a090"), None, 1, guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf"), ctypes.byref(it)) == 0:
+                method(it, 3)()
+                self.it = it
+
+    def show(self, fraction=None, held=False):
+        """How far along the list is, 0 to 1, or None for no bar. Yellow while nothing can be downloaded. Cheap to call often."""
+        now = (0, 0) if fraction is None else (8 if held else 2, max(1, round(fraction * 100)))
+        if self.it and now != self.last:
+            self.last, window = now, ctypes.c_void_p(int(self.window.winId()))
+            if fraction is not None:
+                method(self.it, 9, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64)(window, now[1], 100)
+            method(self.it, 10, ctypes.c_void_p, ctypes.c_int)(window, now[0])
+
+    @staticmethod
+    def number(n):
+        QGuiApplication.setBadgeNumber(n)
+
+
+def own_pin(window, name, number, icon, script):
+    """Pinned to the Windows taskbar, this window would open plain Python. This says what to open instead. Call it once the window is shown."""
+    class Key(ctypes.Structure):
+        _fields_ = [("group", ctypes.c_ubyte * 16), ("number", ctypes.c_uint32)]
+
+    class Text(ctypes.Structure):
+        _fields_ = [("kind", ctypes.c_uint64), ("text", ctypes.c_wchar_p), ("rest", ctypes.c_void_p)]
+
+    store = ctypes.c_void_p()
+    if ctypes.windll.shell32.SHGetPropertyStoreForWindow(ctypes.c_void_p(int(window.winId())), guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), ctypes.byref(store)):
+        return False
+    put = method(store, 6, ctypes.c_void_p, ctypes.c_void_p)
+    parts = (2, f'"{sys.executable}" "{script}"'), (4, name), (3, f"{icon},0"), (5, number)  # the last one makes Windows look at the others
+    good = [put(ctypes.byref(Key(guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), n)), ctypes.byref(Text(31, text))) == 0 for n, text in parts]
+    method(store, 2)()
+    return all(good)

@@ -1,7 +1,7 @@
-<p align="center"><img src="assets/banner.png" width="100%" alt="Tapelift. Paste a YouTube link. Keep the song as an MP3."></p>
+<p align="center"><img src=".github/banner.png" width="100%" alt="Tapelift. Paste a YouTube link. Keep the song as an MP3."></p>
 
 <p align="center">
-  <a href="https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe"><img src="assets/download.png" height="56" alt="Download for Windows"></a><br>
+  <a href="https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe"><img src=".github/download.png" height="56" alt="Download for Windows"></a><br>
   <sub>Windows 10 or 11, 13 MB. On a Mac or Linux <a href="#mac-or-linux">it's one line</a>.</sub>
 </p>
 
@@ -9,8 +9,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png">
-    <img src="assets/window-light.png" width="620" alt="The Tapelift window with a list of songs">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/window-dark.png">
+    <img src=".github/window-light.png" width="620" alt="The Tapelift window with a list of songs">
   </picture>
 </p>
 
@@ -18,10 +18,10 @@
 
 <table>
 <tr><td width="190"><b>Songs and playlists</b></td><td>Paste either one. A playlist link adds up to 200 songs.</td></tr>
-<tr><td><b>Keeps going</b></td><td>Add more links while others download. Cancel or retry any of them.</td></tr>
-<tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art.</td></tr>
-<tr><td><b>No doubles</b></td><td>A song that's already in your folder isn't downloaded again.</td></tr>
-<tr><td><b>Fills itself in</b></td><td>Copy a YouTube link, switch to Tapelift, and it's already in the box.</td></tr>
+<tr><td><b>Knows what you copied</b></td><td>Copy a link on YouTube and switch to Tapelift. It shows the song, and one click gets it.</td></tr>
+<tr><td><b>Ready to use</b></td><td>Play a finished song with one click, or drag it into a folder, a chat or a video editor.</td></tr>
+<tr><td><b>Tidy files</b></td><td>Every MP3 has its title, artist and cover art. A song you already have isn't downloaded again.</td></tr>
+<tr><td><b>Keeps going</b></td><td>No internet for a while? It waits and goes on. Closed it halfway? Next time it offers to finish.</td></tr>
 <tr><td><b>Stays working</b></td><td>YouTube changes often, so the downloader updates itself once a day.</td></tr>
 </table>
 
@@ -31,7 +31,7 @@
 
 1. [Download Tapelift-Setup.exe](https://github.com/mattlovescode/tapelift/releases/latest/download/Tapelift-Setup.exe) and open it. If your browser holds it back, choose **Keep**.
 2. If Windows says it protected your PC, press **More info**, then **Run anyway**. Both say that about new apps that didn't pay for a certificate.
-3. Press **Install**. It gets everything it needs by itself, then Tapelift is on your desktop.
+3. Press **Install**. It gets everything it needs by itself, about 180 MB, then Tapelift is on your desktop.
 
 <details>
 <summary>Rather paste a line?</summary>
@@ -60,13 +60,15 @@ wget -qO- https://raw.githubusercontent.com/mattlovescode/tapelift/master/instal
 
 Then open **Tapelift** from Spotlight (Mac) or your apps menu (Linux).
 
+It needs macOS 12 or newer, or a Linux from 2018 or newer. On something older you get version 1.0, which does the same with a plainer window.
+
 You don't need anything else first, and it doesn't ask for admin rights.
 
 ## Good to know
 
-- A link to one song inside a playlist gets just that song. For all of them, open the playlist's own page and copy that link.
+- A link to one song inside a playlist gets just that song. Tapelift then offers the whole playlist too.
 - Private, age-restricted and live videos don't work.
-- For a new version of the app, download it or paste the line again.
+- When there's a new Tapelift, it says so. Get it the same way as the first time, your settings stay.
 - Only download music you have the right to.
 
 <details>
@@ -85,7 +87,7 @@ Your songs stay where they are.
 <details>
 <summary><b>How it works</b></summary>
 
-<br>[`app.pyw`](app.pyw) is the window and [`downloader.py`](downloader.py) does the downloading, with [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [Deno](https://deno.com). The installers get those from where they're published, put everything in one folder and don't touch the rest of your computer. [`setup`](setup) makes the Windows download.
+<br>[`app.pyw`](app.pyw) is the window, made with [Qt](https://doc.qt.io/qtforpython-6/). [`songs.py`](songs.py) keeps the list, and [`downloader.py`](downloader.py) does the downloading with [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [Deno](https://deno.com). The installers get those from where they're published, put everything in one folder and don't touch the rest of your computer. [`setup`](setup) makes the Windows download.
 
 </details>
 

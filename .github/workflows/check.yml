@@ -3,36 +3,75 @@ name: Check on every system
 on: workflow_dispatch
 permissions:
   contents: read
+env: {PYTHONUTF8: 1}
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+        os: [windows-latest, windows-11-arm, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: Get version 1.0 too, to try going from that one to this one
+        run: git fetch -q --depth 1 origin tag v1.0 && git worktree add -q old v1.0
+        shell: bash
       - name: Windows
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $env:TAPELIFT_SOURCE = $PWD
-          Get-Content -Raw install.ps1 | Invoke-Expression
-          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Tapelift.lnk")) { throw 'no shortcut' }
           $base = "$env:LOCALAPPDATA\tapelift"
+          foreach ($source in "$PWD\old", "$PWD") {
+            $env:TAPELIFT_SOURCE = $source
+            Get-Content -Raw "$source\install.ps1" | Invoke-Expression
+          }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Tapelift.lnk")) { throw 'no shortcut' }
           & "$base\venv\Scripts\python.exe" tests\check.py "$base\app"
           exit $LASTEXITCODE
       - name: Mac
         if: runner.os == 'macOS'
         run: |
-          TAPELIFT_SOURCE="$PWD" sh install.sh
+          for source in "$PWD/old" "$PWD"; do TAPELIFT_SOURCE="$source" sh "$source/install.sh"; done
           base="$HOME/Library/Application Support/tapelift"
           "$base/venv/bin/python" tests/check.py "$base/app"
       - name: Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb weston libegl1 desktop-file-utils >/dev/null
+          for source in "$PWD/old" "$PWD"; do TAPELIFT_SOURCE="$source" sh "$source/install.sh"; done
+          base="$HOME/.local/share/tapelift"
+          desktop-file-validate "$HOME/.local/share/applications/tapelift.desktop"
+          echo "--- X11"
+          QT_QPA_PLATFORM=xcb xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
+          echo "--- Wayland"
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          weston --backend=headless-backend.so --socket=way --idle-time=0 >weston.log 2>&1 &
+          sleep 2
+          WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "pictures-${{ matrix.os }}", path: "*.png"}
+
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    timeout-minutes: 15
+    steps:
+      - name: What Fedora's own desktop comes with
+        run: dnf install -y -q git tar findutils procps-ng mesa-libEGL libxkbcommon fontconfig dbus-libs glib2 google-noto-sans-fonts weston xorg-x11-server-Xvfb xorg-x11-xauth desktop-file-utils >/dev/null
+      - uses: actions/checkout@v7
+      - name: Install and check
+        run: |
           TAPELIFT_SOURCE="$PWD" sh install.sh
           base="$HOME/.local/share/tapelift"
-          xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
+          desktop-file-validate "$HOME/.local/share/applications/tapelift.desktop"
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          weston --backend=headless-backend.so --socket=way --idle-time=0 >weston.log 2>&1 &
+          sleep 2
+          echo "--- Wayland"
+          WAYLAND_DISPLAY=way QT_QPA_PLATFORM=wayland "$base/venv/bin/python" tests/check.py "$base/app"
+          echo "--- X11, with the libraries the installer asks for"
+          dnf install -y -q xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 >/dev/null
+          QT_QPA_PLATFORM=xcb xvfb-run -a "$base/venv/bin/python" tests/check.py "$base/app"
