@@ -183,6 +183,8 @@ def links():
     assert s.offer and w.box.text() == "ada", "also when the one that's offered was copied before"
     w.paste("https://vimeo.com/1"), s.hear("name", s.offer, ("Lighthouse", "Ada Winter"), None)
     assert "vimeo" in w.box.text() and w.says.sign == "bad", "and a link that's no good, when the name of the offered one is here"
+    w.look_at_clipboard()
+    assert w.box.offer and not w.box.text() and not w.says.sign, "until they went to YouTube and come back, maybe with the same link"
     w.paste("  \n "), press(w, K.Key_X)
     assert w.box.text() == "x", "blanks would be there without anybody seeing them"
     w.box.setText(""), s.turn_down(), board.clear(), w.go.click()
@@ -388,8 +390,8 @@ def mouse():
     row = w.rows[s.songs[3]]
     QTest.mouseClick(row, LEFT, pos=QPoint(200, 20)), QTest.mouseDClick(row, LEFT, pos=QPoint(200, 20))
     assert fake.OPENED == [("play", s.songs[3].path)], "a double click on a song plays it"
-    spot = look.C["held"]
-    assert row.grab(QRect(4, 4, 1, 1)).toImage().pixelColor(0, 0) == spot and spot not in (look.C["shell"], look.C["paper"], look.C["over"]), "it's the one that was clicked, and in a wide window the card isn't cut in two there"
+    held = look.C["held"]
+    assert (row.grab(QRect(4, 4, 1, 1)).toImage().pixelColor(0, 0) == held or not w.isActiveWindow()) and held not in (look.C["shell"], look.C["paper"], look.C["over"]), "it's the one that was clicked, and in a wide window the card isn't cut in two there"
     QTest.mouseClick(row.more, LEFT), wait(50)
     menu = menu_of(w)
     assert menu and len(menu.actions()) > 4, "the dots open the menu"

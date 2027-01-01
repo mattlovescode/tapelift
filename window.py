@@ -1072,7 +1072,7 @@ class Window(look.DropIn, QWidget):
             if new and not box.text():  # "Nothing copied yet" isn't true any more
                 self.typed()
             songs.look_at_clipboard(copied)
-            if new and songs.offer and songs.offer.kind != "left" and box.text() and not engine.downloader.links(box.text()):  # words that are no link hide the one that was copied
+            if (new or self.wrong) and songs.offer and songs.offer.kind != "left" and box.text() and not engine.downloader.links(box.text()):  # words that are no link hide the one that was copied. What's still being typed stays
                 box.setText(""), self.typed()
 
     def hover(self, on):
