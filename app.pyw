@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 
+import downloader
 import look
 import system
 from songs import Songs
@@ -19,7 +20,9 @@ def main():
     window.open_up()
     app.exec()
     songs.leave()
+    only.server.close()  # started again by now, it has to wait for this one and not wave at it
     app.shutdown()
+    downloader.saving.acquire(timeout=20)  # a song that's just being put in its folder gets there whole
     os._exit(0)  # at once, also when a song is still on its way in another thread
 
 

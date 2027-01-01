@@ -103,7 +103,7 @@ class Playlist:
     def __init__(self, code):
         self.code, self.name, self.cover, self.songs, self.reading = code, "", None, [], True
         self.waits = self.bare = self.more = False  # waits for the internet, or while YouTube wants a break. bare: there's no picture to be had. more: it has more songs than Tapelift takes
-        self.breaks, self.asked = 0, time.monotonic()  # and when it was pasted
+        self.breaks, self.go, self.asked = 0, 0, time.monotonic()  # which go at reading it this is, and when it was pasted
 
 
 class Song:
@@ -274,7 +274,7 @@ class Songs(QObject):
         elif not self.offer or (self.offer.kind, self.offer.vid) != found[0]:
             kind, code = found[0]
             self.propose(Offer(kind, "The playlist you copied", code, links=found, yes="Get MP3s") if kind == "playlist" else Offer(kind, "The link you copied", code, links=found))
-            self.names.put((0, next(self.numbers), self.offer))
+            self.look_up(self.offer)
         if self.offer:
             self.offer.text = text
 
@@ -366,7 +366,7 @@ class Songs(QObject):
             playlist, self.trouble = Playlist(code), None
             self.lists.insert(0, playlist)
             self.not_left({(code, None)})
-            self.names.put((0, next(self.numbers), playlist))
+            self.look_up(playlist)
             self.grouped.emit(playlist)
             self.say("", spoken="Reading the playlist.")
             if self.ready:
@@ -374,7 +374,9 @@ class Songs(QObject):
             self.count()
 
     def start_reading(self, playlist):
-        threading.Thread(target=self.read_playlist, args=(playlist,), daemon=True).start()
+        playlist.waits, playlist.go = False, playlist.go + 1
+        threading.Thread(target=self.read_playlist, args=(playlist, go := playlist.go), daemon=True).start()
+        QTimer.singleShot(25000, self, lambda: playlist.reading and playlist.go == go and self.look_for_internet())
 
     def cancel(self, *songs, quiet=False):
         """At once: what's still busy in another thread ends by itself and doesn't count any more. quiet: a screen reader hears about it from somewhere else."""
@@ -528,7 +530,7 @@ class Songs(QObject):
         if key == "again" and song.lost and not self.is_lost(song):  # the stick it's on is back in
             return
         if key in ("play", "show", "copy"):
-            if not self.is_lost(song):
+            if song.path and not self.is_lost(song):  # its menu can be older than what it says
                 {"play": system.play, "show": system.show, "copy": system.copy_file}[key](song.path)
                 if key == "copy":
                     self.say("MP3 copied. Paste it where you want it.")
@@ -554,8 +556,8 @@ class Songs(QObject):
         if lost != song.lost:
             song.lost = lost
             self.changed.emit(song)
-            if song in self.batch and not any(self.failed()):  # "All 5 songs are in Music." isn't true any more, or again. What can still be tried again stays
-                self.result = None
+            if song in self.batch and not self.going:
+                self.result = self.result_of(self.totals(self.batch))
                 self.show_line()
             self.spoken.emit(f"{song.spoken}, {self.says(song)}.", False)
         return lost
@@ -618,6 +620,9 @@ class Songs(QObject):
         where = f"in {cut(folder_name(*places))}" if len(places) == 1 else "saved"
         show = self.open_folder if len(places) != 1 or self.folder in places else lambda: self.open_folder(*places)  # where these songs are, also when the folder is another one by now
         now, before = self.failed()  # the ones that can have another go
+
+        if any(s.lost for s in songs) and not now and not before:  # "All 5 songs are in Music." isn't true any more
+            return None
 
         def again(songs, failed=0):
             return (f"Try {len(songs):,} again" if len(songs) < failed else "Try those again" if len(songs) > 1 else "Try it again"), lambda: self.try_again(songs)
@@ -694,15 +699,19 @@ class Songs(QObject):
         return folder_name(self.folder)
 
     def choose(self, folder):
-        """Songs that are already in the list still go where they were going."""
+        """Songs that are already in the list still go where they were going, if they can."""
         folder = Path(folder)
         if downloader.cant_save(folder):
             return self.say(f"Can't save in {cut(folder_name(folder))}. Choose another folder.", bad=True)
+        bad = {s.folder for s in self.songs if s.problem in downloader.FOLDER}
+        moved = [s for s in self.songs if s.state == "waiting" and s.folder in bad]
+        for song in moved:
+            song.folder = folder
         self.folder = folder
         self.keep(folder=str(folder))
         if self.result:  # its button still opens the folder those songs are in
             self.result = self.result_of(self.totals(self.batch))
-        self.say(f"Songs you add from now on go to {cut(self.folder_name)}." if self.songs else f"Songs go to {cut(self.folder_name)} now.")
+        self.say(f"Songs you add from now on go to {cut(self.folder_name)}." if self.songs and not moved else f"Songs go to {cut(self.folder_name)} now.")
         self.counted.emit()
 
     def open_folder(self, folder=None):
@@ -737,8 +746,9 @@ class Songs(QObject):
 
     def offer_unfinished(self):
         try:
-            left = [(str(x[0]), str(x[1])) if len(x) == 2 else (*map(str, x[:4]), x[4] if isinstance(x[4], (int, float)) and 0 <= x[4] < 1e9 else None) for x in json.loads(self.unfinished_file().read_text("utf-8"))]
-        except (OSError, ValueError, TypeError, AttributeError, LookupError, RecursionError):
+            left = [(str(x[0]), str(x[1])) if len(x) == 2 else (*map(str, x[:4]), x[4] if isinstance(x[4], (int, float)) and 0 <= x[4] < 1e9 else None)
+                    for x in json.loads(self.unfinished_file().read_text("utf-8")) if isinstance(x, list) and (len(x) == 2 or len(x) > 4)]
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             return
         if left:
             self.offer = mine = Offer("left", "")
@@ -766,7 +776,7 @@ class Songs(QObject):
             self.going, self.result = True, None
             for song in songs:
                 song.turn = (turn, next(self.numbers))
-                self.names.put((turn, song.turn[1], song))
+                self.look_up(song, turn)
             if self.hold and self.hold.kind == "break" and not turn:
                 self.try_now()
 
@@ -806,6 +816,8 @@ class Songs(QObject):
                 if now.size > 1 and not quiet:
                     self.tell_end()
                 self.finished.emit(now)
+        elif self.result and not busy:  # one got saved that was cancelled a moment ago
+            self.result = self.result_of(self.totals(self.batch))
         self.show_line()
         self.counted.emit()
 
@@ -820,13 +832,12 @@ class Songs(QObject):
         self.pause.stop()
         for playlist in self.lists:
             if playlist.waits:
-                playlist.waits = False
                 self.start_reading(playlist)
         for song in self.songs:
             if song.busy:
                 self.changed.emit(song)
                 if not song.title:
-                    self.names.put((song.turn[0], next(self.numbers), song))
+                    self.look_up(song, song.turn[0])
         self.count()
 
     def wait_for(self, kind, seconds):
@@ -853,8 +864,13 @@ class Songs(QObject):
                 song.slow = slow
                 self.changed.emit(song)
                 self.counted.emit()
-                if slow and song.step == "starting" and not self.hold:  # some networks swallow everything, and then this takes minutes
-                    threading.Thread(target=lambda: downloader.online() or self.report("nothing"), daemon=True).start()
+                if slow and song.step == "starting":
+                    self.look_for_internet()
+
+    def look_for_internet(self):
+        """Some networks swallow everything, and then it takes minutes until the downloader says so."""
+        if not self.hold:
+            threading.Thread(target=lambda: downloader.online() or self.report("nothing"), daemon=True).start()
 
     # ---------- what the other threads report ----------
     def hear(self, kind, thing, value, cancel):
@@ -885,7 +901,10 @@ class Songs(QObject):
             self.waiting_changed()
             return self.count()
         if kind == "nothing":  # no answer from YouTube at all
-            if self.running and not self.hold:
+            reading = [p for p in self.lists if p.reading]
+            if (self.running or reading) and not self.hold:
+                for playlist in reading:  # another go once the internet is back, whenever this one ends
+                    playlist.waits = True
                 self.wait_for("offline", downloader.WAITS["offline"])
                 self.count()
             return
@@ -907,7 +926,7 @@ class Songs(QObject):
             if kind == "found":
                 song.title, song.artist, song.seconds, song.looking = value[0] or song.title, value[1] or song.artist, value[2] or song.seconds, False
                 if not song.cover:  # it was added while there was no internet
-                    self.names.put((0, next(self.numbers), song))
+                    self.look_up(song)
             else:
                 song.fraction = 1.0 if kind == "converting" else value
             self.changed.emit(song)
@@ -941,7 +960,11 @@ class Songs(QObject):
 
     def fail(self, song, problem):
         song.state, song.note, song.problem, song.raw = "failed", str(problem), problem.key, problem.raw
-        if problem.key in ("changed", "refused"):  # then the next start gets the newest downloader, however short ago the last time was
+        self.update_soon(problem)
+
+    def update_soon(self, problem):
+        """After some problems the next start gets the newest downloader, however short ago the last time was."""
+        if problem.key in ("changed", "refused", "part", "no list"):
             try:
                 os.utime(STAMP, (0, 0))
             except OSError:
@@ -993,9 +1016,11 @@ class Songs(QObject):
             self.grouped.emit(thing)
             self.show_line()
 
-    def hear_playlist(self, kind, playlist, value, away):
-        if playlist not in self.lists:  # cancelled while it was being read
+    def hear_playlist(self, kind, playlist, value, go):
+        if playlist not in self.lists or go != playlist.go:  # cancelled while it was being read, or from an earlier go
             return
+        playlist.waits = False
+        value, away = value if kind == "no playlist" else (value, False)
         playlist.breaks += bool(away and value.key == "break")
         if away and playlist.breaks < BREAKS:  # it waits, like a song
             playlist.waits = True
@@ -1009,6 +1034,7 @@ class Songs(QObject):
             if value.key == "offline":  # the internet is fine by now, and this line stays
                 value = downloader.DownloadError("no list", value.raw)
             self.drop(playlist)
+            self.update_soon(value)
             self.trouble = Note(str(value), True, "Try again", lambda: self.read(playlist.code))
             self.say(str(value), bad=True, action="Try again", do=self.trouble.do)
             return self.count()
@@ -1032,6 +1058,11 @@ class Songs(QObject):
                 text += f" {skipped:,} {'other is' if skipped == 1 else 'others are'} private or deleted."
         self.say(text)
         self.count()
+
+    def look_up(self, thing, turn=0):
+        """The name and the picture of a song, a playlist or an offer get looked up. Asked for again, only the last time counts."""
+        thing.asking = next(self.numbers)
+        self.names.put((turn, thing.asking, thing))
 
     # ---------- other threads: they only talk to the list through report() ----------
     def report(self, kind, thing=None, value=None, cancel=None):
@@ -1060,11 +1091,11 @@ class Songs(QObject):
     def look(self):
         """Finds the name and the picture of a song, so its row looks right before the download starts."""
         while True:
-            thing = self.names.get()[2]
+            _, number, thing = self.names.get()
             name = thing.name if isinstance(thing, Playlist) else thing.title
             code = thing.code if isinstance(thing, Playlist) else thing.vid
             kind = "playlist" if isinstance(thing, Playlist) else thing.kind
-            if name and thing.cover:
+            if name and thing.cover or number != thing.asking:
                 continue
             picture = f"https://i.ytimg.com/vi/{code}/mqdefault.jpg"
             try:
@@ -1078,15 +1109,17 @@ class Songs(QObject):
                     self.report("name", thing)
                 self.report("cover", thing)
 
-    def read_playlist(self, playlist):
+    def read_playlist(self, playlist, go):
+        away = False  # not its fault: it can have another go later
         try:
-            self.report("playlist", playlist, downloader.playlist(playlist.code))
-        except downloader.DownloadError as problem:
-            self.report("no playlist", playlist, problem, isinstance(problem, downloader.Later) and (problem.key == "break" or not downloader.online()))
+            return self.report("playlist", playlist, downloader.playlist(playlist.code), go)
+        except downloader.DownloadError as error:
+            problem, away = error, isinstance(error, downloader.Later) and (error.key == "break" or not downloader.online())
         except ImportError as error:  # a file of the downloader is gone
-            self.report("no playlist", playlist, downloader.DownloadError("part", str(error)))
+            problem = downloader.DownloadError("part", str(error))
         except Exception as error:
-            self.report("no playlist", playlist, downloader.DownloadError("no list", str(error)))
+            problem = downloader.DownloadError("no list", str(error))
+        self.report("no playlist", playlist, (problem, away), go)
 
     def fetch(self, song, cancel):
         """One go at one song."""
@@ -1112,7 +1145,7 @@ class Songs(QObject):
         except ImportError as error:  # a file of the downloader is gone
             tell("failed", downloader.DownloadError("part", str(error)))
         except Exception as error:
-            tell("failed", downloader.DownloadError("odd", f"{type(error).__name__}: {error}"))
+            tell("failed", downloader.DownloadError("full" if getattr(error, "errno", 0) == 28 else "odd", f"{type(error).__name__}: {error}"))
 
     def wait_for_internet(self, hold):
         while self.hold is hold:

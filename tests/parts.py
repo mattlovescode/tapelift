@@ -1,5 +1,6 @@
 """Checks the parts that come with the app, and what gets said about a problem: python parts.py <app folder>"""
 import faulthandler
+import http.server
 import os
 import shutil
 import ssl
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 import deno
 import imageio_ffmpeg
 import yt_dlp
+from mutagen.mp3 import MP3
 from yt_dlp.postprocessor import FFmpegExtractAudioPP
 
 import downloader as d
@@ -40,7 +42,7 @@ for said, key in {"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\u2019re 
                   "ERROR: [youtube] a: Video unavailable. This video is restricted. Please check the Google Workspace administrator and/or the network administrator restrictions.": "blocked",
                   "ERROR: [youtube] a: The following content is not available on this app.. Watch on the latest version of YouTube.": "changed", "ERROR: [youtube] a: The page needs to be reloaded.": "changed",
                   "ERROR: [youtube] a: This video is only available to Music Premium members": "premium", "ERROR: [youtube] a: Join this channel to get access to members-only content, Premium Members": "members",
-                  "ERROR: [youtube] a: This live event has ended.": "soon", "ERROR: [youtube] a: Video unavailable. This video has been removed by the uploader": "gone"}.items():
+                  "ERROR: [youtube] a: This live event has ended.": "soon", "ERROR: [youtube] a: Premiere will begin shortly": "soon", "ERROR: [youtube] a: Premieres in 2 hours": "soon", "ERROR: [youtube] a: We're processing this video. Check back later.": "soon", "ERROR: [youtube] a: Video unavailable. This video has been removed by the uploader": "gone"}.items():
     problem = d.what_happened(said)
     assert problem.key == key and str(problem) == d.TEXTS[key] and isinstance(problem, d.Later) == (key in d.WAITS), (said, problem.key)
 # yt-dlp goes on without an answer it needed, and the real reason is only in a warning
@@ -87,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # download() with a pretend yt-dlp
     class Pretend:
         says, goes = [], 0
-        def __init__(self, options): self.options = options
+        def __init__(self, options): self.options = Pretend.asked = options
         def __enter__(self): return self
         def __exit__(self, *a): pass
         def extract_info(self, link, download): return {"title": "A song", "channel": "Somebody - Topic", "duration": 2}
@@ -122,10 +124,48 @@ with tempfile.TemporaryDirectory() as tmp:
     usage, shutil.disk_usage = shutil.disk_usage, lambda p: types.SimpleNamespace(free=0)
     assert get(["ERROR: Postprocessing: Conversion failed!"], folder) == "full"
     shutil.disk_usage = usage
-    assert get(["ERROR: Postprocessing: Conversion failed!"], folder) == "unmade"
+    assert get(["ERROR: Postprocessing: Conversion failed!"] * 2, folder) == "unmade"
+    for other in folder.glob("*.mp3"): other.unlink()
+    assert get(["ERROR: Postprocessing: Conversion failed!"], folder)[0] == folder / "A song.mp3" and not Pretend.asked["writethumbnail"], "where the picture should be there's some filter's own page: the song goes without"
     (Path(tmp) / "a file").write_text("x")
     assert get([], Path(tmp) / "a file" / "x") in d.FOLDER and Pretend.goes == 0, "looks at the folder before it downloads anything"
-    yt_dlp.YoutubeDL, d.time = theirs, real_time
+    d.time = real_time
+
+    # a song that comes in pieces, with the real yt-dlp and a small server in here
+    pieces, place = Path(tmp) / "pieces", Path(tmp) / "temp"
+    pieces.mkdir(), place.mkdir()
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=12", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", str(pieces / "a.m3u8")], check=True)
+
+    class Site(http.server.SimpleHTTPRequestHandler):
+        lost = None
+        def __init__(self, *a): super().__init__(*a, directory=pieces)
+        def log_message(self, *a): pass
+        def do_GET(self): self.send_error(404) if self.path == Site.lost else super().do_GET()
+
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+
+    class InPieces(theirs):
+        def extract_info(self, link, download):
+            return self.process_ie_result({"id": "a", "title": "In pieces", "extractor": "youtube", "extractor_key": "Youtube", "webpage_url": link, "formats": [
+                {"format_id": "1", "url": f"http://127.0.0.1:{site.server_port}/a.m3u8", "ext": "mp4", "acodec": "aac", "vcodec": "none", "protocol": "m3u8_native"}]}, download=False)
+
+    yt_dlp.YoutubeDL, tempfile.tempdir = InPieces, str(place)
+    assert MP3(d.download("aaaaaaaaaab", folder)[0]).info.length > 11.5
+    Site.lost = "/a3.ts"
+    try:
+        d.download("aaaaaaaaaac", folder)
+        raise AssertionError("it was saved with a hole in it")
+    except d.DownloadError as problem:
+        print("one piece can't be had:", problem.key, "-", problem.raw)
+    Site.lost, half = None, threading.Event()
+    try:
+        d.download("aaaaaaaaaad", folder, lambda kind, value: kind == "downloading" and value > 0.4 and half.set(), half.is_set)
+        raise AssertionError("it should have stopped")
+    except d.Cancelled:
+        pass
+    assert not list(place.iterdir()) and len(list(folder.glob("In pieces*"))) == 1, f"nothing is left behind: {[*place.rglob('*')]}"
+    yt_dlp.YoutubeDL, tempfile.tempdir = theirs, None
 
     if os.name == "nt":  # an antivirus looks into the new file for a moment
         held = open(mp3, "rb")

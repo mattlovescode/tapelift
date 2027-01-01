@@ -23,19 +23,25 @@ class OnlyOne:
     """Two windows would write over each other's list. Started again, the first window comes to the front: ask `first` once, before making a window."""
 
     def __init__(self, name="tapelift"):
-        self.name, self.window, self.server, mine = f"{name}-{getpass.getuser()}", None, QLocalServer(), True
-        if WINDOWS:  # the setup looks for this one too
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            self.mutex = kernel.CreateMutexW(None, False, name)
-            mine = ctypes.get_last_error() != 183
-        end = time.monotonic() + (0 if mine else 5)  # the first one may still be starting
-        while not (there := self.wave()) and time.monotonic() < end:
+        self.name, self.window, self.server, self.mutex = f"{name}-{getpass.getuser()}", None, QLocalServer(), None
+        end = time.monotonic() + 5  # the first one may still be starting, or is just closing
+        while not (there := self.wave()) and not self.alone(name) and time.monotonic() < end:
             time.sleep(0.1)
         self.first = not there
         if self.first:
             QLocalServer.removeServer(self.name)  # what a crash left behind
             self.server.newConnection.connect(self.visit)
             self.server.listen(self.name)
+
+    def alone(self, name):
+        """Nobody else has this name on Windows, or not any more. The setup looks for it too."""
+        if not WINDOWS:
+            return True
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if self.mutex:
+            kernel.CloseHandle(self.mutex)
+        self.mutex = kernel.CreateMutexW(None, False, name)
+        return ctypes.get_last_error() != 183
 
     def wave(self):
         socket = QLocalSocket()

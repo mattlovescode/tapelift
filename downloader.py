@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -242,7 +243,7 @@ MEANINGS = (
     (r"confirm your age|age.restricted|inappropriate", "age"),
     (r"members.only|join this channel", "members"),
     (r"in your country|in your location|from your location", "country"),
-    (r"premieres in|live event (?:will begin|has ended)", "soon"),
+    (r"premieres in|(?:premiere|live event) will begin|live event has ended|processing this video", "soon"),
     (r"drm protected", "locked"),
     (r"premium", "premium"),
     (r"requires payment|purchase", "paid"),
@@ -375,6 +376,16 @@ def playlist(code):
     return info.get("title") or "Playlist", songs, len(entries[:PLAYLIST_MAX]) - len(songs), len(entries) > PLAYLIST_MAX
 
 
+def let_go(error):
+    """When a song that comes in pieces stops halfway, yt-dlp leaves its file open, and Windows only removes closed files."""
+    while error:
+        for frame, _ in traceback.walk_tb(error.__traceback__):
+            about = frame.f_locals.get("ctx")
+            if isinstance(about, dict) and about.get("dest_stream"):
+                about["dest_stream"].close()
+        error = error.__context__
+
+
 def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False, log=None):
     """Downloads one video and returns the MP3's path, and whether it was already there.
 
@@ -408,6 +419,7 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
             "paths": {"home": tmp},
             "outtmpl": "%(title).150B.%(ext)s",
             "windowsfilenames": True,
+            "skip_unavailable_fragments": False,  # or a song that comes in pieces gets saved without the ones that were lost
             "noplaylist": True,
             "writethumbnail": True,
             "progress_hooks": [hook],
@@ -432,13 +444,20 @@ def download(vid, folder, tell=lambda kind, value: None, cancelled=lambda: False
                         return found, True
                     if problem := cant_save(folder):  # before anything is downloaded
                         raise problem
-                    ydl.process_ie_result(info, download=True)
+                    try:
+                        ydl.process_ie_result(info, download=True)
+                    except Exception as error:
+                        let_go(error)
+                        raise
                 break
             except yt_dlp.utils.YoutubeDLError as error:
                 check()
                 problem = the_cause(error, log)
                 if problem.key == "unmade" and shutil.disk_usage(tmp).free < 50_000_000:
                     problem = DownloadError("full", problem.raw)
+                elif "Postprocessing" in problem.raw and options["writethumbnail"] and go < 2:  # a filter can send a web page where the picture should be: then the song goes without one
+                    options["writethumbnail"], options["postprocessors"] = False, options["postprocessors"][:2]
+                    continue
                 if "unable to download video data: http error 403" not in problem.raw.lower() or go == 2:
                     raise problem from error
                 time.sleep(go + 1)  # YouTube refuses the music itself now and then, and a new go mostly works

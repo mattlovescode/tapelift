@@ -114,6 +114,8 @@ s.songs[0].path.unlink()
 s.act("play", s.songs[0])
 assert len(opened) == 2 and s.songs[0].lost and s.says(s.songs[0]) == "Not in the folder anymore" and s.actions(s.songs[0])[0] == ("again", "Get it again") and len(calls) == 3, "never downloads again by itself"
 s.act("again", s.songs[0])
+s.act("play", s.songs[0]), s.act("copy", s.songs[0])
+assert len(opened) == 2 and not board.value, "a menu that was open while its song started again"
 until(lambda: len(s.ends) == 2)
 assert states(s) == ["saved"] * 3 and not s.songs[0].lost
 s.paste(link(1).replace("youtu.be/", "www.youtube.com/watch?v="))
@@ -372,7 +374,7 @@ s.cancel_all(), s.leave()
 settings.write_text("broken", "utf-8")
 assert make(settings).folder == tmp
 for text in "[" * 100000, '{"newest": "%s", "window": 5}' % ("9" * 5000):
-    settings.write_text(text, "utf-8"), (settings.parent / "unfinished.json").write_text('[["abc", "x", "A", "B", "long"], ["abd", "x", "A", "B", 1e999], ["abe", "x", "A", "B", 61]]', "utf-8")
+    settings.write_text(text, "utf-8"), (settings.parent / "unfinished.json").write_text('[["abc", "x", "A", "B", "long"], ["abd", "x", "A", "B", 1e999], ["abe", "x", "A", "B", 61], 7, null, ["abf"], "abcde", {"a": 1}]', "utf-8")
     s = make(settings)
     s.show_line()
     assert [x[4] for x in s.offer.left] == [None, None, 61], "whatever is in there, it opens"
@@ -494,8 +496,10 @@ s.cancel_all()
 s = make()
 downloader.playlist = away
 s.paste("https://www.youtube.com/playlist?list=PLxxxx1")  # the internet is fine, only this list isn't
+engine.STAMP.touch()
 until(lambda: s.log[-1].bad)
-assert s.log[-1].text == "Couldn't read that playlist." and not s.hold and not s.lists
+assert s.log[-1].text == "Couldn't read that playlist." and not s.hold and not s.lists and engine.STAMP.stat().st_mtime < 10
+engine.STAMP.unlink()
 s.fade_answer()
 assert s.shown.bad, "bad news stays while there's nothing else to say"
 s.paste(link(5)), s.say("Bad", bad=True), s.paste(link(6))
@@ -529,9 +533,10 @@ s.paste(link(6) + " " + link(7))
 until(lambda: len(s.ends) == 4)
 assert s.shown.text == "Neither song worked. 2 from before didn't work." and s.shown.action == "Try those again"
 assert engine.STAMP.exists() is False or engine.STAMP.stat().st_mtime < 10
-engine.STAMP.touch()
-s.fail(s.songs[0], downloader.DownloadError("changed"))
-assert engine.STAMP.stat().st_mtime < 10, "the next start gets the newest downloader"
+for problem in "changed", "part":
+    engine.STAMP.touch()
+    s.fail(s.songs[0], downloader.DownloadError(problem))
+    assert engine.STAMP.stat().st_mtime < 10, "the next start gets the newest downloader"
 
 # songs that failed for something that passes are offered again next time, each once
 s = make(settings)
@@ -651,7 +656,7 @@ s.paste(link(2))
 until(lambda: s.songs[0].bare)
 assert s.songs[0].title and not s.songs[0].cover
 downloader.get = get
-s.names.put((0, 0, s.songs[0]))
+s.look_up(s.songs[0])
 until(lambda: s.songs[0].cover)
 assert not s.songs[0].bare
 
@@ -699,6 +704,38 @@ until(lambda: s.ends)
 s.forget_answer()
 assert s.shown.text == "12 songs are saved, 1 didn't work." and s.ends[0].size == 13, s.shown.text
 downloader.playlist = real
+
+# a network that swallows everything, and only a playlist is being read: what the first go says when its patience is over doesn't count any more
+s = make()
+patience, tries = threading.Event(), []
+def silent(code):
+    tries.append(code)
+    if len(tries) > 1: return real(code)
+    patience.wait(9)
+    raise downloader.Later("offline")
+downloader.playlist, net["up"] = silent, False
+s.paste(whole)
+until(lambda: tries)
+s.look_for_internet()
+until(lambda: s.hold)
+assert s.shown.about == "hold" and s.lists[0].waits
+net["up"] = True
+s.hear("online", s.hold, None, None)
+until(lambda: len(s.songs) == 12)
+patience.set(), wait(100)
+assert len(tries) == 2 and not s.hold and s.shown.text.startswith("Added 12 songs") and not s.lists[0].waits, s.shown.text
+s.cancel_all()
+downloader.playlist = real
+
+# Try now, again and again: each name is looked up once more, not five times
+s, asked, real_look = engine.Songs(None, start=False), [], downloader.look_up
+s.paste(" ".join(map(link, (1, 2, 3))))
+for _ in range(5): s.try_now()
+downloader.look_up = lambda kind, code: (asked.append(code), 1 / 0)
+threading.Thread(target=s.look, daemon=True).start()
+until(lambda: s.names.empty() and all(x.bare for x in s.songs))
+assert sorted(asked) == [v(1), v(2), v(3)], asked
+downloader.look_up = real_look
 
 # a playlist that can't be read: the line says so until there's another link
 s = make()
@@ -846,6 +883,42 @@ elsewhere = tmp / "elsewhere"
 s.choose(elsewhere), go(3), s.act("again", s.songs[2])
 until(lambda: len(s.ends) == 2)
 assert s.songs[2].path.parent == elsewhere
+
+# cancelled at the very last moment, and saved all the same: then it counts. And when one isn't there any more, it never says that all of them are
+s = make()
+go(41, 42)
+s.paste(" ".join(map(link, (41, 42, 43))))
+until(lambda: s.totals().saved == 2 and s.songs[2].step == "downloading")
+s.cancel(s.songs[2])
+assert s.ends and s.shown.text == f"2 songs are {here}."
+(tmp / "late.mp3").write_bytes(b"x")
+s.hear("saved", s.songs[2], (tmp / "late.mp3", False), s.songs[2].cancel)
+assert s.shown.text == f"All 3 songs are {here}." and len(s.ends) == 1
+(tmp / "late.mp3").rename(tmp / "gone.mp3"), s.act("play", s.songs[2])
+assert s.songs[2].lost and not s.shown.text
+s.remove(s.songs[0]), s.forget_answer()
+assert not s.shown.text
+(tmp / "gone.mp3").rename(tmp / "late.mp3"), s.is_lost(s.songs[1])
+assert s.shown.text == f"Both songs are {here}."
+
+# a folder that doesn't work: what still waits goes to the new one, and the others when they're tried again
+s = make()
+s.folder, answers[v(1)] = tmp / "stick", "no access"
+go(1)
+s.paste(" ".join(map(link, range(1, 6))))
+until(lambda: s.songs[0].state == "failed" and len(s.running) == 2)
+s.choose(tmp)
+assert states(s)[3:] == ["waiting"] * 2 and {x.folder for x in s.songs[3:]} == {tmp} and s.shown.text == f"Songs go to {engine.cut(tmp.name)} now."
+s.cancel_all()
+
+# the disk is full before the downloader can say so
+s, download_it = make(), downloader.download
+def no_room(*_): raise OSError(28, "No space left on device")
+downloader.download = no_room
+s.paste(link(1))
+until(lambda: s.ends)
+assert s.songs[0].problem == "full"
+downloader.download = download_it
 
 # another evening can help: these are offered again
 for problem in "stuck", "soon", "live":
