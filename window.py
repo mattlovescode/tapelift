@@ -1240,6 +1240,7 @@ class Window(look.DropIn, QWidget):
             (row.button if key == Qt.Key.Key_Left else row.more).setFocus(BY_KEY)
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):  # a Mac calls the second one delete
             if not e.isAutoRepeat():  # one song each time
+                button.keys = True  # it may only have been clicked until now, and then the next one wouldn't get the ring
                 self.songs.act("cancel" if song.busy else "remove", song)
         elif e.matches(QKeySequence.StandardKey.Copy) and song.state == "saved":
             self.songs.act("copy", song)

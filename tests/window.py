@@ -314,6 +314,11 @@ def keyboard():
     assert c not in s.songs and has_keyboard(w).isVisible() and "Slow Elevator" in here() and (has_keyboard(w).keys or not w.isActiveWindow()), here()
     press(w, K.Key_Z, CTRL), wait(300)
     assert has_keyboard(w).song is c and (has_keyboard(w).keys or not w.isActiveWindow()), "what comes back has the keyboard"
+    QTest.mouseClick(w.rows[f], LEFT, pos=QPoint(200, 20)), QTest.mouseClick(w.rows[c], LEFT, pos=QPoint(200, 20))
+    assert not has_keyboard(w).ring
+    press(w, K.Key_Delete), wait(300)
+    assert c not in s.songs and (has_keyboard(w).ring or not w.isActiveWindow()), "clicked, and then the Delete key: the next one has a ring"
+    press(w, K.Key_Z, CTRL), wait(300)
     w.focus(f), press(w, K.Key_C, CTRL), press(w, K.Key_Return), wait(20)
     assert [what for what, _ in fake.OPENED] == ["copy", "play"], fake.OPENED
     for key in None, K.Key_Right:
