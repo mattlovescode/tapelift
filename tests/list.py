@@ -201,7 +201,7 @@ until(lambda: s.songs[5].state == "failed")
 assert states(s)[4] == "working" and s.songs[5].note.startswith("Your disk is full"), "a full disk stops what's waiting"
 go(5)
 until(lambda: s.ends)
-assert s.log[-1].text == "2 songs are saved, 4 didn't work." and s.log[-1].action == "Try 3 again" and s.failed() == [s.songs[1], s.songs[2], s.songs[5]] and s.title() == "4 didn't work - Tapelift"
+assert s.log[-1].text == "2 songs are saved, 4 didn't work." and s.log[-1].action == "Try 3 again" and s.failed() == ([s.songs[1], s.songs[2], s.songs[5]], []) and s.title() == "4 didn't work - Tapelift"
 answers.clear()
 go(6)
 s.log[-1].do()
@@ -459,12 +459,12 @@ s.paste(link(3))
 until(lambda: len(s.ends) == 2)
 s.paste(link(4) + " " + link(5))
 until(lambda: len(s.ends) == 3)
-assert s.shown.text == "1 song is saved, 1 didn't work." and s.shown.action == "Try it again" and s.failed() == [s.songs[0]]
+assert s.shown.text == "1 song is saved, 1 didn't work." and s.shown.action == "Try it again" and s.failed() == ([s.songs[0]], [s.songs[2]])
 answers[v(6)], answers[v(7)] = "private", "private"
 go(6, 7)
 s.paste(link(6) + " " + link(7))
 until(lambda: len(s.ends) == 4)
-assert s.shown.text == "Neither song worked." and not s.shown.action
+assert s.shown.text == "Neither song worked. 2 from before didn't work." and s.shown.action == "Try those again"
 assert engine.STAMP.exists() is False or engine.STAMP.stat().st_mtime < 10
 engine.STAMP.touch()
 s.fail(s.songs[0], downloader.DownloadError("changed"))
@@ -612,6 +612,148 @@ assert s.says(s.songs[0]) == "Slow internet, still going" and s.shown.about == "
 go(1)
 net["up"] = True
 until(lambda: s.ends)
+
+# ---------- an evening with a lot of songs ----------
+here, whole = f"in {engine.cut(tmp.name)}", "https://www.youtube.com/playlist?list=PLxxxx1"
+# a song and a playlist at once: the song is through before the playlist has been read, and counts in the end
+s = make()
+read, answers[v(1)] = threading.Event(), "private"
+downloader.playlist = lambda code: read.wait(5) and real(code)
+go(1)
+s.paste(f"{link(1)} {whole}")
+until(lambda: s.songs[0].state == "failed")
+read.set()
+until(lambda: len(s.songs) == 13)
+go(*(x.vid for x in s.songs))
+# and one that's taken out by mistake and comes back counts again
+until(lambda: s.totals().saved > 2)
+size = len(s.batch)
+s.remove(next(x for x in s.songs if x.state == "saved"))
+assert len(s.batch) == size - 1
+s.shown.do()
+assert len(s.batch) == size
+until(lambda: s.ends)
+s.forget_answer()
+assert s.shown.text == "12 songs are saved, 1 didn't work." and s.ends[0].size == 13, s.shown.text
+downloader.playlist = real
+
+# a playlist that can't be read: the line says so until there's another link
+s = make()
+def one_is_private(code):
+    if code[-1] == "3": raise downloader.DownloadError("private list")
+    return real(code)
+downloader.playlist = one_is_private
+s.paste(f"{whole[:-1]}3 {whole}")
+until(lambda: len(s.songs) == 12 and s.trouble)
+s.forget_answer()
+assert s.shown.bad and "private or gone" in s.shown.text and s.shown.action == "Try again"
+s.paste(link(5)), s.forget_answer()
+assert not s.shown.bad
+s.cancel_all()
+# while YouTube wants a break it waits with the songs, and comes with them
+s = make()
+tries = []
+def break_first(code):
+    tries.append(code)
+    if len(tries) == 1: raise downloader.Later("break")
+    return real(code)
+downloader.playlist, answers[v(1)] = break_first, ["break"]
+go(1)
+s.paste(link(1))
+until(lambda: s.hold)
+s.paste(whole)
+until(lambda: s.lists[0].waits)
+s.forget_answer()
+assert s.hold.kind == "break" and s.shown.about == "hold" and s.busy
+s.try_now()
+until(lambda: len(s.songs) == 13 and s.songs[-1].state == "saved")
+assert len(tries) == 2
+s.cancel_all()
+# but while songs do come in, they don't have to wait for it
+s = make()
+tries.clear()
+s.paste(link(1))
+until(lambda: s.songs[0].step == "downloading")
+s.paste(whole)
+until(lambda: s.lists[0].waits)
+assert not s.hold and s.shown.text == 'Waiting to read "Name x1"' or s.shown.text == "Waiting to read the playlist", s.shown.text
+s.cancel_all()
+downloader.playlist = real
+
+# what's left from last time isn't left any more once it's pasted again, as songs or as a playlist
+s = make(settings)
+s.ready = False
+s.paste(" ".join(map(link, (1, 2, 3)))), s.paste(whole)
+s.leave()
+s = make(settings)
+told = []
+s.offered.connect(told.append)
+assert s.offer.says == "3 songs and a playlist didn't finish last time" and s.offer.no == "Forget the 4"
+mine = s.offer
+s.paste(link(1))
+assert s.offer is mine and told == [mine] and mine.says == "2 songs and a playlist didn't finish last time"
+s.paste(whole)
+assert mine.says == "2 songs didn't finish last time"
+s.paste(f"{link(2)} {link(3)}")
+assert s.offer is None and told[-1] is None
+s.cancel_all(), s.leave()
+
+# one more song after some that didn't work: they can still be tried again, and so they can when one of them is taken out, or all of them and back
+s = make()
+answers.update({v(1): "refused", v(2): "refused", v(3): "private"})
+go(*range(1, 7))
+s.paste(" ".join(map(link, (1, 2, 3, 4))))
+until(lambda: s.ends)
+assert s.shown.text == "1 song is saved, 3 didn't work." and s.shown.action == "Try 2 again"
+s.remove(s.songs[2]), s.forget_answer()
+assert s.shown.text == "1 song is saved, 2 didn't work." and s.shown.action == "Try those again"
+s.clear()
+undo = s.shown.do
+s.forget_answer()
+assert not s.shown.text
+undo()
+assert s.shown.text == "1 song is saved, 2 didn't work." and s.shown.action == "Try those again" and s.totals(s.batch).size == 3
+s.paste(link(31)), go(31)
+until(lambda: len(s.ends) == 2)
+assert s.shown.text == f"Saved to {engine.cut(tmp.name)}. 2 from before didn't work." and s.shown.action == "Try those again" and not s.shown.bad, s.shown.text
+answers[v(6)] = "refused"
+s.paste(link(6))
+until(lambda: len(s.ends) == 3)
+assert s.shown.text == "3 songs didn't work." and s.shown.action == "Try those again" and s.shown.bad
+answers.clear()
+s.shown.do()
+until(lambda: len(s.ends) == 4)
+assert s.shown.text == f"All 3 songs are {here}." and states(s) == ["saved"] * 5
+
+# one of three was cancelled: then it isn't all of them. And it goes to the folder of now when it's wanted after all
+s = make()
+go(1, 2)
+s.paste(" ".join(map(link, (1, 2, 3))))
+s.cancel(s.songs[2])
+until(lambda: s.ends)
+assert s.shown.text == f"2 songs are {here}."
+elsewhere = tmp / "elsewhere"
+s.choose(elsewhere), go(3), s.act("again", s.songs[2])
+until(lambda: len(s.ends) == 2)
+assert s.songs[2].path.parent == elsewhere
+
+# another evening can help: these are offered again
+for problem in "stuck", "soon", "live":
+    s = make(settings)
+    s.offer, answers[v(1)] = None, problem
+    go(1)
+    s.paste(link(1))
+    until(lambda: s.ends)
+    s.leave()
+    assert make(settings).offer.says == "1 song didn't finish last time", problem
+(settings.parent / "unfinished.json").unlink()
+
+# the same percent in the title as in the row
+s = make()
+s.paste(link(1))
+until(lambda: s.songs[0].step == "downloading")
+assert s.title() == "50% - Tapelift" and s.says(s.songs[0]) == "Downloading, 50%"
+s.cancel_all()
 
 # when the update runs: after 8 hours, or when the clock was wrong
 ran = []

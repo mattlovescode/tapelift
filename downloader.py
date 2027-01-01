@@ -86,7 +86,7 @@ TEXTS = {
 HOPELESS = {"private", "age", "members", "country", "locked", "premium", "paid", "account", "gone"}  # trying again gives the same answer
 FOLDER = {"no folder", "no access", "full"}  # another folder can help
 WAITS = {"offline": 10, "break": 600}  # these pass by themselves, so it's worth trying again after this many seconds
-PASSING = FOLDER | {"break", "blocked", "refused", "changed", "part"}  # another day, another network or another folder can help: these songs are offered again next time
+PASSING = FOLDER | {"break", "blocked", "refused", "changed", "part", "stuck", "soon", "live"}  # another day, another network or another folder can help: these songs are offered again next time
 
 
 class DownloadError(Exception):

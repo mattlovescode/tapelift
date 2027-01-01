@@ -267,4 +267,4 @@ def pretend(speed=1.0):
         return Path(folder) / f"{title}.mp3", False
 
     downloader.look_up, downloader.get, downloader.playlist, downloader.download, downloader.tidy, downloader.online = look_up, get, playlist, download, lambda: None, lambda: True
-    engine.update_downloader = lambda stamp: None
+    engine.update_downloader, downloader.ask = lambda stamp: None, lambda *_: 1 / 0  # nothing asks the real internet

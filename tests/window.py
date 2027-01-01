@@ -438,6 +438,63 @@ def failed_in_sight():
     assert w.says.text == "59 songs are saved, 1 didn't work."
 
 
+def long_evening():
+    """With many songs the list stays where the person is, and what can still be done stays on the label."""
+    w, s = opened()
+    row, list_, bar = look.tall(window.ROW), w.list, w.list.verticalScrollBar()
+    p = fake.make_list(s)
+    put(s, *[song(s, i, *(("saved",) if i < 10 else ("working", "downloading", .5) if i < 12 else ("waiting",)), playlist=p) for i in range(60)]), wait(600)
+
+    def one_is_done():
+        done, next_ = (next(x for x in s.songs if x.state == state) for state in ("working", "waiting"))
+        fake.change(s, done, state="saved", step="", path=s.folder / "x.mp3"), fake.change(s, next_, state="working", step="downloading"), wait(450)
+
+    def at(x):
+        return list_.rows.index(w.rows[x]) * row - bar.value()
+    for _ in range(3):
+        one_is_done()
+    assert 0 <= list_.first("working") - bar.value() < list_.height(), "it goes along with the work"
+    top, long = list_.bar.handle()
+    grip = QPoint(10, round(top + long / 2))
+    QTest.mousePress(list_.bar, LEFT, pos=grip), QTest.mouseMove(list_.bar, grip + QPoint(0, 150)), QTest.mouseRelease(list_.bar, LEFT, pos=grip + QPoint(0, 150))
+    there = bar.value()
+    one_is_done()
+    assert there > 20 * row and bar.value() == there, "dragged somewhere else, it stays there"
+    here = s.songs[40]
+    w.focus(here), wait(300)
+    before, late = at(here), fake.make_list(s, name="Late")
+    new = [song(s, i, playlist=late) for i in range(100, 130)]
+    s.songs[:0] = new
+    s.batch += new
+    s.added.emit(new, 0), s.count(), wait(500)
+    assert at(here) == before, "a playlist that arrives later doesn't take away the song that has the keyboard"
+    w.box.setFocus(), bar.setValue(0), list_.touched(), list_.follow or wait(1)
+    fake.change(s, new[20], state="failed", note="No"), setattr(s, "batch", [x for x in s.songs if x is not new[20]])
+    for x in s.songs:
+        x.state = "saved" if x.busy else x.state
+    bar.setValue(0)
+    list_.hands_off = 0
+    s.changed.emit(s.songs[0]), s.count(), wait(500)
+    assert bar.value() == 0, "a song that failed before doesn't take the list away"
+    s.batch = list(s.songs)
+    list_.setAttribute(Qt.WidgetAttribute.WA_UnderMouse), list_.show_failed(), wait(400)
+    assert bar.value() == 0, "and nothing moves under the mouse"
+    list_.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False), list_.show_failed(), wait(400)
+    assert 0 <= at(new[20]) < list_.height()
+
+    w, s = opened()
+    a, b, c = put(s, song(s, 0, "saved"), song(s, 1, problem="refused"), song(s, 2, "working", "converting", 1.0))
+    s.folder = s.folder / "Phone"
+    s.counted.emit()
+    assert w.folder.text == "New songs go to Phone", "the one on its way still goes to the other folder"
+    fake.change(s, c, state="saved", step="", path=s.folder / "x.mp3"), wait(50)
+    assert w.folder.text == "Saves to Phone" and w.says.text == "2 songs are saved, 1 didn't work." and w.action.text() == "Try it again"
+    spot = w.action.geometry()
+    board.setText(link(9)), w.look_at_clipboard(), wait(50)
+    assert w.no.isVisible() and w.action.geometry() == spot and w.no.geometry().right() < spot.left() and w.says.sign == "bad", "a button that was there stays, and stays where it is, when a link is offered"
+    w.close()
+
+
 def small_and_big():
     """Every button stays in sight in the smallest window, also with a long message, and with the biggest text."""
     for bigger in 1.0, 2.25:
@@ -584,7 +641,7 @@ def anything(seconds=12):
     print(f"  {len(done)} things in any order with {n[0]} links")
 
 
-PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, at_work, failed_in_sight, small_and_big, day_and_night, no_old_pixels, many_songs, anything
+PARTS = links, last_time, songs_come_in, cancelling, keyboard, every_button, mouse, finger, closing, behind, heights, full_screen, at_work, failed_in_sight, long_evening, small_and_big, day_and_night, no_old_pixels, many_songs, anything
 only = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 print("platform:", qt.platformName(), "scale:", qt.primaryScreen().devicePixelRatio(), "wishes:", system.wishes())
 for part in PARTS:

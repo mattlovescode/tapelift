@@ -242,10 +242,11 @@ class Tape(QWidget):
 
 class Folder(QWidget):
     """Where songs go. The whole path is in the tooltip."""
-    text = ""
+    text, later = "", False
 
-    def tell(self, name, path):
-        self.text = f"Saves to {name}"
+    def tell(self, name, path, later):
+        self.later = later  # some songs still go to another one
+        self.text = f"{'New songs go' if later else 'Saves'} to {name}"
         self.setAccessibleName(f"{self.text}, {path}"), self.setToolTip(path)
         self.update()
 
@@ -429,7 +430,12 @@ class Bar(look.Bar):
                 look.card(p, self, QRectF(self.width() - 12, y - 2 - 2 * bad, 8, 4 + 4 * bad), 4 * bad, C["bad" if bad else "progress"])  # a dot or a dash: not everybody can tell red from orange
 
     def mousePressEvent(self, e):
+        self.parent().roll.stop()
         super().mousePressEvent(e)
+        self.parent().touched()
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
         self.parent().touched()
 
 
@@ -464,13 +470,17 @@ class List(QScrollArea):
         return {row: self.y() + row.y() - top for row in self.rows if top - row.height() < row.y() < top + self.height()}
 
     def add(self, new, at):
-        seen = self.places()
+        seen, y, more, late = self.places(), self.verticalScrollBar().value(), len(new) * tall(ROW), new[0].song.playlist  # late: a playlist has been read, and that's no answer to what the person does right now
         self.take_rows()
         for row in new:
             row.lower(), row.show()
-        if at == 0:
-            self.follow = len(new) * tall(ROW) > self.window_.view(len(self.rows))
-        self.arrange(seen, len(new), self.at_work if self.follow else (lambda _: 0) if at == 0 else None)
+        if at:  # an Undo: what comes back comes into sight
+            return self.arrange(seen, len(new), lambda view: self.sight(at, view))
+        if late and (self.isAncestorOf(self.window_.focusWidget()) or y and (self.underMouse() or not self.follow)):  # they're somewhere in the list by now: it stays there
+            return self.arrange(seen, len(new), lambda _: y + more)
+        long = more > self.window_.view(len(self.rows))
+        self.follow = self.follow or long
+        self.arrange(seen, len(new), lambda view: (self.at_work(view) or 0) if long or late and self.follow else 0)
 
     def remove(self, gone):
         seen = self.places()
@@ -582,30 +592,34 @@ class List(QScrollArea):
             if row.song.state == "working" and row.song.step != "downloading":
                 row.update(row.rule())
 
-    def first(self, state):
+    def first(self, state, among=None):
         """Where the first song is that's in this state."""
-        return next((i * tall(ROW) for i, row in enumerate(self.rows) if row.song.state == state), None)
+        return next((i * tall(ROW) for i, row in enumerate(self.rows) if row.song.state == state and (among is None or row.song in among)), None)
 
     def at_work(self, view):
         """Where to scroll to see what's being made: with one more above it, if there's room for that too."""
         at = [i for i, row in enumerate(self.rows) if row.song.state == "working"]
         return max(0, at[0] - (view // tall(ROW) > at[-1] - at[0] + 1)) * tall(ROW) if at else None
 
+    def in_use(self):
+        """The mouse or the keyboard is on a song."""
+        return self.underMouse() or self.isAncestorOf(self.window_.focusWidget())
+
     def keep_up(self):
         """A long list goes along with the work, until the person scrolls or points at it."""
-        if self.follow and not self.moving and not self.underMouse() and not self.isAncestorOf(self.window_.focusWidget()):
+        if self.follow and not self.moving and not self.in_use():
             y = self.at_work(self.height())
             y is None or self.scroll_to(y, 300)
 
     def show_failed(self):
-        """Everything is done, and some didn't work: the first of them comes into sight."""
-        y, top = self.first("failed"), self.verticalScrollBar().value()
-        if y is not None and not top <= y <= top + self.height() - tall(ROW) and time.monotonic() - self.hands_off > 3:
+        """Everything is done, and some didn't work: the first of them comes into sight. Not one from before, and nothing moves under somebody's hands."""
+        y, top = self.first("failed", set(self.window_.songs.batch)), self.verticalScrollBar().value()
+        if y is not None and not top <= y <= top + self.height() - tall(ROW) and time.monotonic() - self.hands_off > 3 and not self.in_use():
             self.scroll_to(max(0, y - tall(ROW)), 300)
 
     def touched(self):
         """The person moves through the list: from now on it stays where they left it, unless they left it where the work is."""
-        y, top = self.first("working"), self.verticalScrollBar().value()
+        y, top = self.first("working"), self.roll.aim if self.roll.state() == look.Slide.State.Running else self.verticalScrollBar().value()
         self.hands_off = time.monotonic()
         self.follow = y is not None and top <= y < top + self.height() and len(self.rows) * tall(ROW) > self.height()
 
@@ -616,10 +630,15 @@ class List(QScrollArea):
 
     def reveal(self, row):
         """Brings it into sight. Whole songs stay whole."""
-        y, top, high = self.rows.index(row) * tall(ROW), self.verticalScrollBar().value(), tall(ROW)
-        if not top <= y <= top + self.height() - high:
-            self.scroll_to(min(y, max(top, y + high - self.height() // high * high)), 120)
+        y = self.sight(self.rows.index(row), self.height())
+        if y != self.verticalScrollBar().value():
+            self.scroll_to(y, 120)
         self.touched()
+
+    def sight(self, i, view):
+        """Where to scroll to so that song number i can be seen: nowhere, if it can be already."""
+        y, top, high = i * tall(ROW), self.verticalScrollBar().value(), tall(ROW)
+        return top if top <= y <= top + view - high else min(y, max(top, y + high - view // high * high))
 
     def wheelEvent(self, e):
         """One click of a mouse wheel glides one song on. A touchpad stays direct."""
@@ -708,7 +727,7 @@ class Window(look.DropIn, QWidget):
     def __init__(self, songs):
         super().__init__()
         self.songs, self.rows, self.note = songs, {}, engine.Note()
-        self.over = self.wrong = self.stopping = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about
+        self.over = self.wrong = self.stopping = False  # over: a link is held over it. wrong: the last link was no good, and it's still on the line or spoken about. stopping: everything was cancelled
         self.last = self.taskbar = None  # the song that had the keyboard last. The taskbar comes when the window is shown
         self.left = self.top = self.pad = self.margin = 0  # place() works these out
         self.label, self.column, self.face, self.ours = QRect(), tall(WIDE), tall(OPEN), tall(OPEN)  # ours: the last height that the window chose itself
@@ -870,7 +889,7 @@ class Window(look.DropIn, QWidget):
     def place_says(self):
         """What's said gets the room that its buttons leave."""
         r, x = self.says.geometry(), self.left + self.column - self.margin + 8
-        for button in self.no, self.action:
+        for button in self.action, self.no:  # from right to left: what was there already stays where it is when a link is offered
             if not button.isHidden():
                 size = button.sizeHint()
                 button.setGeometry(x - size.width(), r.y() + (r.height() - size.height()) // 2, size.width(), size.height())
@@ -999,13 +1018,15 @@ class Window(look.DropIn, QWidget):
         """How many are done, or the folder, or a playlist is different."""
         songs = self.songs
         now, busy, reading = songs.totals(songs.batch), songs.busy, any(p.reading for p in songs.lists)
+        self.stopping = self.stopping and not now.busy
         size = len(songs.batch) if self.stopping else now.size
         part = now.fraction if now.busy else now.saved / size if size and not reading else 0.0  # in the end, what's on the tape is what's saved
         self.tape.tell(part, f"{now.done:,} of {now.size:,}" if now.busy and now.size > 1 else "", busy and not songs.hold)
         self.list.light.run(any(song.state == "working" and song.step != "downloading" for song in songs.batch))
         words = "Cancel all" if reading or busy and len(songs.songs) > 1 else "Clear list" if songs.songs and not busy else ""  # one song has its own Cancel
-        if words != self.all.text() or str(songs.folder) != self.folder.toolTip():
-            self.folder.tell(songs.folder_name, str(songs.folder))
+        later = any(song.busy and song.folder != songs.folder for song in songs.songs)
+        if words != self.all.text() or str(songs.folder) != self.folder.toolTip() or later != self.folder.later:
+            self.folder.tell(songs.folder_name, str(songs.folder), later)
             self.turn(self.all, words, words)
             self.all.setToolTip("Empties the list. Your MP3s stay in the folder." if words == "Clear list" else "")
             self.place()
@@ -1027,8 +1048,9 @@ class Window(look.DropIn, QWidget):
         """The line under the link: the answer to what was just done, or else how the songs are doing. How many are done is on the tape already."""
         songs, offer = self.songs, self.box.offer
         now, note = songs.totals(songs.batch), songs.answer or songs.line()
-        if offer and note.about in ("reading", "count", "end", "new"):  # that can wait
-            note = engine.Note(offer.says if offer.vid else offer.name, about="offer")
+        own = note.bad or note.action and note.do != songs.open_folder  # bad news, or a button of its own: that stays, and stays where it is
+        if offer and (note.about == "new" or note.about in ("reading", "count", "end") and offer.vid and not own):  # that can wait
+            note = engine.Note(about="offer")
         text, sign, strong, more, tint = note.text, "bad" * note.bad, False, "", "faded"
         failed = f"{now.failed:,} didn't work." if now.failed and now.busy else ""
         if note.about == "count":
@@ -1040,7 +1062,9 @@ class Window(look.DropIn, QWidget):
             more, tint = failed, "bad"
         elif note.about == "end" and text:
             sign, strong, more = "bad" if note.bad else "good", True, self.mixtape("saved", "failed")
-        if not text and not note.about == "offer":
+        if not text and offer:  # the picture and the name of a copied link are on the line. Of last time's songs there's only how many they are
+            text = offer.says if offer.vid else offer.name
+        elif not text:
             text = "A song or a whole playlist" if songs.songs or songs.lists else f"On YouTube, press Share, then Copy. Then {'come back' if system.may_look() else 'press Paste'} here."
         self.note = note
         words = note.action if note.do != songs.open_folder else ""  # that button is there already
@@ -1050,8 +1074,9 @@ class Window(look.DropIn, QWidget):
         self.place_says()
 
     def mixtape(self, *states):
-        """The name of the playlist these songs are from, if they're all from the same one."""
+        """The name of the playlist these songs are from, if they're all from the same one. While they come in, a single one in between doesn't matter."""
         lists = {song.playlist for song in self.songs.batch if song.state in states}
+        "saved" in states or lists.discard(None)
         return engine.cut(lists.pop().name, 60) if len(lists) == 1 and None not in lists else ""
 
     def act(self):
@@ -1114,7 +1139,7 @@ class Window(look.DropIn, QWidget):
         """Tab goes from top to bottom, as it looks. All the songs are one stop, and the dots behind it."""
         now = self.focusWidget()
         row = self.rows.get(getattr(now, "song", None)) or self.way_in()
-        stops = [x for x in (self.box, self.go, self.action, self.no, self.open, self.change_folder, self.all, *((row.button, row.more) if row else ())) if x.isVisible()]
+        stops = [x for x in (self.box, self.go, self.no, self.action, self.open, self.change_folder, self.all, *((row.button, row.more) if row else ())) if x.isVisible()]
         at = stops.index(now) if now in stops else -1
         stop = stops[(at + (1 if on else -1)) % len(stops)]
         if row and stop in (row.button, row.more):
@@ -1144,10 +1169,10 @@ class Window(look.DropIn, QWidget):
         self.cancel_all() if self.all.meaning == "Cancel all" else self.songs.clear()
 
     def cancel_all(self):
-        """The tape goes back to what's saved of everything that was wanted."""
-        self.stopping = True
+        """The tape goes back to what's saved of everything that was wanted, and stays there until something new begins."""
         self.songs.cancel_all()
-        self.stopping = False
+        self.stopping = True
+        self.refresh()
 
 
 def menu_bar(window):
