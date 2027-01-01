@@ -28,6 +28,7 @@ jobs:
       - name: Make the setup file
         shell: pwsh
         run: |
+          if (-not (Select-String -Quiet -SimpleMatch "VERSION = `"$env:VERSION`"" songs.py)) { throw 'songs.py says it is another version' }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           pip install -q pillow
